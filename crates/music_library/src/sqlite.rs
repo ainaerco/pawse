@@ -4022,7 +4022,7 @@ impl LibraryRepository for SqliteLibrary {
     fn play_history(&self, limit: usize) -> Result<Vec<HistoryEntry>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "SELECT {PLAYLIST_ENTRY_COLUMNS}, p.started_at FROM ( \
+            "SELECT {PLAYLIST_ENTRY_COLUMNS}, p.started_at AS started_at FROM ( \
                  SELECT id, track_id, started_at FROM plays WHERE track_id IS NOT NULL \
                  ORDER BY started_at DESC, id DESC LIMIT ?1 \
              ) p \
@@ -4037,7 +4037,7 @@ impl LibraryRepository for SqliteLibrary {
         let rows = stmt.query_map([limit as i64], |row| {
             Ok(HistoryEntry {
                 track: map_track_row(row)?,
-                started_at: row.get::<_, i64>(14)? as u64,
+                started_at: row.get::<_, i64>("started_at")? as u64,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()

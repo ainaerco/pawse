@@ -118,6 +118,8 @@ enum Item {
 pub struct HomeView {
     ranked: Vec<Ranked>,
     search_entries: Vec<AlbumSearchEntry>,
+    /// Only a catalog change needs the search entries read again, not every play.
+    search_stale: bool,
     filter: String,
     matcher: Matcher,
     /// What is on screen: the non-empty shelves after the search.
@@ -149,6 +151,7 @@ impl HomeView {
             |this, _, event: &LibraryEvent, cx| match event {
                 LibraryEvent::CatalogChanged => {
                     this.covers.reset();
+                    this.search_stale = true;
                     this.reload(cx);
                 }
                 LibraryEvent::HistoryChanged
@@ -175,6 +178,7 @@ impl HomeView {
         let mut this = Self {
             ranked: Vec::new(),
             search_entries: Vec::new(),
+            search_stale: true,
             filter: String::new(),
             matcher: Matcher::new(Config::DEFAULT),
             shelves: Vec::new(),
@@ -198,17 +202,21 @@ impl HomeView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let library = cx.global::<Services>().library.clone();
+        let search_stale = self.search_stale;
         let load = cx.background_spawn(async move {
             (
                 load_shelves(&library, unix_now()),
-                library.album_search_entries(),
+                search_stale.then(|| library.album_search_entries()),
             )
         });
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let (ranked, search_entries) = load.await;
             this.update(cx, |this, cx| {
                 this.ranked = ranked;
-                this.search_entries = search_entries;
+                if let Some(search_entries) = search_entries {
+                    this.search_entries = search_entries;
+                    this.search_stale = false;
+                }
                 this.loaded = true;
                 this.rebuild_shelves();
                 cx.notify();
