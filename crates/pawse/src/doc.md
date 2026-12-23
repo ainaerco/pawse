@@ -204,7 +204,7 @@ Integrations:
 - Appearance is grouped by where a setting shows: the untitled look group (theme, font,
   blur), Top bar (the header: title-bar placement, output buttons), Now playing (the
   footer: third line, repeat/shuffle, time labels), Features (switches that hide a tab or
-  button everywhere it appears: genres, likes, playlists, tools, tag editor), then the
+  button everywhere it appears: home, genres, likes, playlists, tools, tag editor), then the
   views. Group titles and descriptions name what the user sees, never "header" or
   "footer".
 - Focus: the `MainView` key context and focus handle sit on `#main_content`, never on
@@ -1285,6 +1285,7 @@ Engine, retry, rewrite rules: `scrobble/src/doc.md`; tables: `music_library/src/
   of the next track, `TrackEnded`, `Stopped` and quit (`finalize_on_quit`: `persist`
   without a flush, delivery waits for the next launch) commit what is left. Both commits
   hit the same row; the store raises `played_secs`.
+- A written play sends `LibraryEvent::HistoryChanged`, which Home and History reload on.
 - DB writes never run on the UI thread: `commit_play` spawns on the background executor,
   and likes go over a channel to one writer task (`spawn_love_writer`); a task per click
   could commit a quick like then unlike in reverse and leave the server starred while

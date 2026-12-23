@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderImage, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, Context, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{h_flex, v_flex};
 use ui_components::cover_thumb::cover_tile;
@@ -97,8 +98,35 @@ fn grid_tile(
 ) -> AnyElement {
     let row = &view.row_data[ix];
     let albums_all_ix = row.albums_all_ix;
+    let subtitle = match p.subtitle {
+        TileSubtitle::ArtistYear => Some(row.subtitle_year.clone()),
+        TileSubtitle::Artist => Some(row.artist.clone()),
+        TileSubtitle::Year => Some(row.year.clone()),
+        TileSubtitle::None => None,
+    };
+    album_tile(
+        ElementId::Integer(row.id as u64),
+        cover,
+        row.title.clone(),
+        subtitle,
+        p,
+        cx.listener(move |this, _, _, cx| {
+            cx.emit(AlbumSelectedEvent {
+                album: this.albums_all[albums_all_ix].clone(),
+            });
+        }),
+    )
+}
 
-    let tile = v_flex()
+pub(super) fn album_tile(
+    id: ElementId,
+    cover: Option<&Arc<RenderImage>>,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    p: &TileParams,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    v_flex()
         .w(px(p.tile_width))
         .flex_shrink_0()
         .p(px(TILE_PAD))
@@ -120,33 +148,22 @@ fn grid_tile(
                 .overflow_hidden()
                 .text_ellipsis()
                 .text_sm()
-                .child(row.title.clone()),
-        );
-
-    let subtitle = match p.subtitle {
-        TileSubtitle::ArtistYear => Some(row.subtitle_year.clone()),
-        TileSubtitle::Artist => Some(row.artist.clone()),
-        TileSubtitle::Year => Some(row.year.clone()),
-        TileSubtitle::None => None,
-    };
-    tile.when_some(subtitle, |tile, subtitle| {
-        tile.child(
-            div()
-                .w_full()
-                .h(px(p.subtitle_height))
-                .line_height(px(p.subtitle_height))
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_xs()
-                .text_color(p.muted_fg)
-                .child(subtitle),
+                .child(title),
         )
-    })
-    .id(ElementId::Integer(row.id as u64))
-    .on_click(cx.listener(move |this, _, _, cx| {
-        cx.emit(AlbumSelectedEvent {
-            album: this.albums_all[albums_all_ix].clone(),
-        });
-    }))
-    .into_any_element()
+        .when_some(subtitle, |tile, subtitle| {
+            tile.child(
+                div()
+                    .w_full()
+                    .h(px(p.subtitle_height))
+                    .line_height(px(p.subtitle_height))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_xs()
+                    .text_color(p.muted_fg)
+                    .child(subtitle),
+            )
+        })
+        .id(id)
+        .on_click(on_click)
+        .into_any_element()
 }

@@ -6,6 +6,8 @@ pub mod artists_view;
 mod cover_grid;
 pub mod genres_view;
 pub mod grouped_tracks_view;
+pub mod history_view;
+pub mod home_view;
 pub mod library_view;
 pub mod liked_view;
 mod playlist_export;

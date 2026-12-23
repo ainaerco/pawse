@@ -2,12 +2,12 @@ use std::collections::HashMap;
 
 use crate::error::Result;
 use crate::models::{
-    AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
-    CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
-    ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track,
-    TrackAnalysis, TrackListing,
+    AlbumSearchEntry, AlbumShelf, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary,
+    ArtistTitles, CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, HistoryEntry, LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay,
+    PlayStats, PlayTally, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
+    StoredLyrics, Track, TrackAnalysis, TrackListing,
 };
 
 /// A batched, single-transaction sink for a full rescan. Implementations own a
@@ -223,6 +223,8 @@ pub trait LibraryRepository: Send + Sync {
 
     fn play_tallies(&self, since: Option<u64>) -> Result<Vec<PlayTally>>;
     fn recent_plays(&self, limit: usize) -> Result<Vec<RecentPlay>>;
+    fn shelf_albums(&self, shelf: AlbumShelf, limit: usize) -> Result<Vec<AlbumSummary>>;
+    fn play_history(&self, limit: usize) -> Result<Vec<HistoryEntry>>;
     fn track_listings(&self) -> Result<Vec<TrackListing>>;
     fn play_stats(&self, track_ids: &[i64]) -> Result<HashMap<i64, PlayStats>>;
     fn same_artist_track_ids(&self, track_ids: &[i64]) -> Result<Vec<i64>>;
