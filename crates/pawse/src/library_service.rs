@@ -2475,7 +2475,8 @@ mod tests {
         fn add_file(&self, name: &str, fixture: &str) -> PathBuf {
             let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
             let src = PathBuf::from(manifest).join("../../fixtures").join(fixture);
-            let dst = self.folder.join(name);
+            // Collecting the components gives the platform's separators, as a scan does.
+            let dst: PathBuf = self.folder.join(name).components().collect();
             std::fs::copy(&src, &dst).unwrap();
             dst
         }
@@ -3371,6 +3372,11 @@ mod tests {
         let mut edits = edits_titled("One");
         edits.cover = tag_writer::CoverEdit::Remove;
         assert!(apply_track_tags(&ws.repo, track_id, &path, &edits).is_ok());
+        let blocks = |b: &[u8]| { let mut i = 4; let mut v = Vec::new(); loop { let n = u32::from_be_bytes([0, b[i+1], b[i+2], b[i+3]]) as usize; v.push((b[i] & 127, n)); if b[i] & 128 != 0 { break v; } i += 4 + n; } };
+        eprintln!("before_cover={cover} after={:?}", ws.repo.track(track_id).unwrap().unwrap().cover_art_id);
+        eprintln!("blocks={:?}", blocks(&std::fs::read(&path).unwrap()));
+        eprintln!("art={:?}", ws.repo.get_cover_art(2).unwrap().map(|a| format!("{a:?}").chars().take(300).collect::<String>()));
+        for e in std::fs::read_dir(&ws.folder).unwrap() { eprintln!("file={:?}", e.unwrap().file_name()); }
 
         assert_eq!(ws.repo.track(track_id).unwrap().unwrap().cover_art_id, None);
         assert_eq!(ws.repo.albums().unwrap()[0].cover_art_id, None);
