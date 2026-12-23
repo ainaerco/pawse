@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
 
-#[cfg(not(debug_assertions))]
+#[cfg(any(test, not(debug_assertions)))]
 mod assets;
 #[cfg(debug_assertions)]
 use rust_embed as _;

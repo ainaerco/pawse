@@ -62,7 +62,7 @@ fn build_router(state: AppState) -> Router {
         .route("/api/command", post(command_handler))
         .route("/ws", get(ws_handler));
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(any(test, not(debug_assertions)))]
     let router = router.fallback(crate::assets::static_handler);
 
     router.with_state(state)
