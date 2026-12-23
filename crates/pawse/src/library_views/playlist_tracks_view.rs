@@ -22,12 +22,13 @@ use crate::track_list::{
 };
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
-use ui_resources::i18n::playlist_import_strings;
+use ui_resources::i18n::{playlist_import_strings, smart_playlist_strings};
 
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::albums_view::no_matches;
 use crate::library_views::playlist_export;
+use crate::library_views::smart_editor;
 use crate::library_views::track_row::{
     CoverTrackRow, TITLE_MIN_WIDTH, TrackListPrefs, TrackNames, build_haystacks, track_columns,
     unavailable_label,
@@ -101,6 +102,13 @@ impl TrackListKind {
     fn editable_id(self) -> Option<i64> {
         match self {
             Self::Own(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn smart_id(self) -> Option<i64> {
+        match self {
+            Self::Smart(id) => Some(id),
             _ => None,
         }
     }
@@ -180,6 +188,7 @@ impl PlaylistTracksView {
                 LibraryEvent::CatalogChanged => {
                     this.reload_tracks(cx);
                 }
+                LibraryEvent::PlaylistsChanged => this.refresh_name(cx),
                 LibraryEvent::TrackLikedChanged { .. } | LibraryEvent::LikesImported { .. } => {
                     let Some((ids, liked)) = event.liked_update() else {
                         return;
@@ -281,6 +290,20 @@ impl PlaylistTracksView {
         this
     }
 
+    /// The rules editor on this page can rename a smart playlist.
+    fn refresh_name(&mut self, cx: &mut Context<Self>) {
+        let TrackListKind::Smart(id) = self.kind else {
+            return;
+        };
+        let name = cx.global::<Services>().library.playlist_name(id);
+        if let Some(name) = name
+            && name != self.name.as_ref()
+        {
+            self.name = name.into();
+            cx.notify();
+        }
+    }
+
     fn reload_tracks(&mut self, cx: &mut Context<Self>) {
         let library = cx.global::<Services>().library.clone();
         self.tracks_all = load_tracks(self.kind, &library);
@@ -374,12 +397,22 @@ impl Render for PlaylistTracksView {
         let liked_enabled = cx.global::<SettingsStore>().liked_enabled();
         let playlists_enabled = cx.global::<SettingsStore>().playlists_enabled();
 
-        let header = div().px_4().pt_3().pb_2().child(
-            div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.name.clone()),
-        );
+        let header = h_flex()
+            .px_4()
+            .pt_3()
+            .pb_2()
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.name.clone()),
+            )
+            .children(
+                self.kind
+                    .smart_id()
+                    .map(|id| h_flex().flex_1().justify_end().child(edit_rules_button(id))),
+            );
 
         if self.row_data.is_empty() {
             if !self.tracks_all.is_empty() && !self.filter.is_empty() {
@@ -389,7 +422,10 @@ impl Render for PlaylistTracksView {
                     .child(no_matches(tr().no_tracks_match.clone()));
             }
             let message = if self.tracks_all.is_empty() {
-                tr().playlist_is_empty.clone()
+                match self.kind {
+                    TrackListKind::Smart(_) => smart_playlist_strings().no_matches.clone(),
+                    _ => tr().playlist_is_empty.clone(),
+                }
             } else {
                 self.unavailable
                     .clone()
@@ -445,7 +481,10 @@ impl Render for PlaylistTracksView {
                                         div().text_sm().text_color(muted_fg).child(label)
                                     }))
                                     .when(p.kind.exportable(), |header| {
-                                        header.child(div().flex_1()).child(export_button(cx))
+                                        header
+                                            .child(div().flex_1())
+                                            .children(p.kind.smart_id().map(edit_rules_button))
+                                            .child(export_button(cx))
                                     })
                                     .into_any_element(),
                                 Item::Track(track_ix) => playlist_track_row(view, track_ix, &p, cx),
@@ -458,6 +497,15 @@ impl Render for PlaylistTracksView {
             )
             .scrollbar(&self.scroll_handle, ScrollbarAxis::Vertical)
     }
+}
+
+fn edit_rules_button(playlist_id: i64) -> Button {
+    Button::new("playlist-edit-rules")
+        .ghost()
+        .rounded_full()
+        .icon(Icon::default().path("icons/s1-pencil.svg"))
+        .tooltip(smart_playlist_strings().edit.clone())
+        .on_click(move |_, window, cx| smart_editor::open_edit(playlist_id, window, cx))
 }
 
 fn export_button(cx: &mut Context<PlaylistTracksView>) -> Button {

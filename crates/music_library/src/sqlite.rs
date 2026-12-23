@@ -3326,6 +3326,12 @@ impl LibraryRepository for SqliteLibrary {
             .map_err(LibraryError::Database)
     }
 
+    fn count_smart_rules(&self, rules: &SmartRules, sound: Option<&SoundGenres>) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        Ok(rules.count(&load_track_facts(&tx, &[rules], sound)?, unix_now()))
+    }
+
     fn smart_playlist_counts(&self, sound: Option<&SoundGenres>) -> Result<HashMap<i64, i64>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

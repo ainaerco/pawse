@@ -38,6 +38,8 @@ trigger (`main_view/doc.md`).
 - `playlists_view.rs` — Playlists tab: list, create / rename / delete, the folder
   playlists button, Import and AI.
 - `playlist_import.rs` — import dialog: playlist files, then servers.
+- `smart_editor/` — dialog that makes or changes a smart playlist; `draft.rs` is a rule as
+  typed, to and from `SmartRule`.
 - `playlist_export.rs` — saving Liked or a playlist as an `.m3u8` file.
 - `track_row.rs` — shared by the track pages: Liked/playlist columns, the guest-credit
   rule, search haystacks, the unavailable label. `build_artist_map` is used by the queue.
@@ -219,6 +221,18 @@ trigger (`main_view/doc.md`).
   tracks are played or liked, or rows would vanish under the pointer; opening it again,
   a rescan or new rules do that. The counts on the Playlists tab are renewed whenever the
   tab comes up (`recount_smart`).
+- Smart playlist editor: opened by the button beside Import (new), by a smart playlist's
+  pencil in the list (instead of the inline rename) and by the pencil on its page. An open
+  page takes the new name on `PlaylistsChanged`. Save is off while the name, a rule or the
+  limit is unfinished: a rule skipped for being empty would widen the match. No rules at
+  all is allowed and means the whole library. The count beside "Add rule" is of the rules
+  as typed, limit included, and lags typing by a pause because it reads the library.
+- Templates only fill the form, replacing its rules, and are offered for a new playlist
+  only. They name it unless a name was typed.
+- Changing a rule's field keeps its comparison and value where they still mean the same; a
+  number is cleared, as a year is no play count. Choosing Random, or pressing its order
+  button, draws a new seed; saving other changes keeps the order.
+- Rules this version cannot read open a notice, not the editor: saving would drop them.
 - Import dialog: `PlaylistImport` is owned by `PlaylistsView`, so closing the dialog
   mid-import loses nothing. The files section is always shown; the servers section only
   while a server that imports playlists is configured. Files or folders picked together

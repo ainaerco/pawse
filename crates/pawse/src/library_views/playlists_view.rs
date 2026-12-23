@@ -17,12 +17,13 @@ use gpui_component::{
     v_flex, v_virtual_list,
 };
 use nucleo_matcher::{Config, Matcher};
-use ui_resources::i18n::playlist_import_strings;
+use ui_resources::i18n::{playlist_import_strings, smart_playlist_strings};
 
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::albums_view::no_matches;
 use crate::library_views::playlist_import::{self, PlaylistImport};
+use crate::library_views::smart_editor;
 use crate::localization::tr;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
@@ -463,6 +464,14 @@ fn actions_row(folder_playlists: bool, cx: &mut Context<PlaylistsView>) -> gpui:
         .items_center()
         .justify_end()
         .child(
+            Button::new("playlists-smart")
+                .ghost()
+                .rounded_full()
+                .icon(Icon::default().path("icons/smart-playlist.svg"))
+                .tooltip(smart_playlist_strings().new.clone())
+                .on_click(|_, window, cx| smart_editor::open_new(window, cx)),
+        )
+        .child(
             Button::new("playlists-folder-files")
                 .ghost()
                 .rounded_full()
@@ -774,10 +783,23 @@ fn playlist_row(
         .opacity(0.)
         .group_hover(LIKE_ROW_GROUP, |s| s.opacity(1.))
         .hover(|s| s.bg(p.icon_btn_hover))
-        .tooltip(|window, cx| Tooltip::new(tr().rename.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+            let label = if smart {
+                smart_playlist_strings().edit.clone()
+            } else {
+                tr().rename.clone()
+            };
+            Tooltip::new(label).build(window, cx)
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.start_rename(playlist_id, window, cx);
+            if smart {
+                this.pending_delete_id = None;
+                this.cancel_rename(cx);
+                smart_editor::open_edit(playlist_id, window, cx);
+            } else {
+                this.start_rename(playlist_id, window, cx);
+            }
         }))
         .child(
             svg()

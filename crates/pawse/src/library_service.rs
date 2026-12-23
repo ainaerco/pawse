@@ -1116,11 +1116,7 @@ impl LibraryService {
     }
 
     pub fn has_playlist(&self, playlist_id: i64) -> bool {
-        self.repo
-            .playlists()
-            .unwrap_or_default()
-            .iter()
-            .any(|playlist| playlist.id == playlist_id)
+        self.playlist_name(playlist_id).is_some()
     }
 
     pub fn is_smart_playlist(&self, playlist_id: i64) -> bool {
@@ -1152,6 +1148,69 @@ impl LibraryService {
                 None
             }
         }
+    }
+
+    pub fn smart_rules(
+        &self,
+        playlist_id: i64,
+    ) -> music_library::Result<Option<music_library::SmartRules>> {
+        self.repo.smart_rules(playlist_id)
+    }
+
+    /// Creates the smart playlist, or renames and changes the one in `playlist_id`.
+    pub fn save_smart_playlist(
+        &self,
+        playlist_id: Option<i64>,
+        name: &str,
+        rules: &music_library::SmartRules,
+    ) -> bool {
+        let saved = match playlist_id {
+            None => self.repo.create_smart_playlist(name, rules).map(|_| true),
+            Some(id) => self.repo.set_smart_rules(id, rules).and_then(|found| {
+                if found {
+                    self.repo.rename_playlist(id, name)?;
+                }
+                Ok(found)
+            }),
+        };
+        match saved {
+            Ok(true) => {}
+            Ok(false) => {
+                log::warn!("The smart playlist to save is gone");
+                return false;
+            }
+            Err(e) => {
+                log::error!("Failed to save a smart playlist: {e}");
+                return false;
+            }
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+        if let Some(playlist_id) = playlist_id {
+            let _ = self
+                .event_tx
+                .send(LibraryEvent::PlaylistTracksChanged { playlist_id });
+        }
+        true
+    }
+
+    /// Counts in the background: it reads the whole library.
+    pub fn count_smart_rules(&self, rules: music_library::SmartRules) -> gpui::Task<Option<i64>> {
+        let repo = self.repo.clone();
+        let sound_genres = self.sound_genres.clone();
+        self.executor.spawn(async move {
+            repo.count_smart_rules(&rules, sound_filter(&sound_genres).as_ref())
+                .inspect_err(|e| log::error!("Failed to count tracks for smart rules: {e}"))
+                .ok()
+        })
+    }
+
+    pub fn playlist_name(&self, playlist_id: i64) -> Option<String> {
+        self.repo
+            .playlists()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .map(|playlist| playlist.name)
     }
 
     pub fn delete_playlist(&self, playlist_id: i64) {

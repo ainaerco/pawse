@@ -1046,7 +1046,8 @@ What the rules mean: `music_library/src/doc.md`, "Smart playlists". `LibraryServ
 `LibraryAccess` read every playlist through `playlist_tracks` and `listed_playlists`, which
 pick a smart one's tracks and fill in its count; `repo().tracks_for_playlist` alone finds
 it empty. `set_sound_genres` follows `similar_tracks::genres::shown`, so genre rules match
-what the Genres screen shows. There is no editor yet: nothing in the app creates one.
+what the Genres screen shows. `save_smart_playlist` creates one or changes its name and
+rules; the editor is `library_views/smart_editor`.
 
 ## Folder playlists (`playlist_files::sync_folder`)
 

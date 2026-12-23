@@ -178,6 +178,8 @@ pub trait LibraryRepository: Send + Sync {
         playlist_id: i64,
         sound: Option<&SoundGenres>,
     ) -> Result<Option<Vec<Track>>>;
+    /// How many tracks `rules` would pick now.
+    fn count_smart_rules(&self, rules: &SmartRules, sound: Option<&SoundGenres>) -> Result<i64>;
     /// How many tracks each smart playlist picks now. `playlists` leaves their count at 0.
     fn smart_playlist_counts(&self, sound: Option<&SoundGenres>) -> Result<HashMap<i64, i64>>;
 

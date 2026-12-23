@@ -6001,6 +6001,7 @@ mod tests {
         rules: SmartRules,
         sound: Option<&SoundGenres>,
     ) -> Vec<i64> {
+        let unsaved = lib.count_smart_rules(&rules, sound).unwrap();
         let id = lib.create_smart_playlist("Smart", &rules).unwrap();
         let ids: Vec<i64> = lib
             .smart_playlist_tracks(id, sound)
@@ -6013,6 +6014,7 @@ mod tests {
             lib.smart_playlist_counts(sound).unwrap()[&id],
             ids.len() as i64
         );
+        assert_eq!(unsaved, ids.len() as i64);
         lib.delete_playlist(id).unwrap();
         ids
     }
