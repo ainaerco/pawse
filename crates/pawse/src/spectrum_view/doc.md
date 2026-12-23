@@ -22,6 +22,7 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 - `rings.rs` — Rays, Circle: the `Contour` around the cover, the mapping between it and the
   frequency axis, and their drawing.
 - `edge.rs` — `Edge`: the colours along the cover's edge, for the rings.
+- `glow.rs` — `Glow`: the light behind the cover on a beat; `glow_under`, which places it.
 - `ramp.rs` — `Ramp`: the five-colour scale of the bars and rings.
 - `settings.rs` — `settings_group`: Style (a dropdown grouped into curves, bars and rings: nine
   names do not fit a button row), Colour by frequency, Colours from the cover's edge, Exposure
@@ -83,9 +84,24 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 - It changes colours only, never levels, peaks, heights or readouts. Curves fill denser
   (`PULSE_FILL`), the line stays. Bars and rings get half a stop more light (`PULSE_STOPS`,
   `Ramp::gain`), on a light background half a stop less: always away from the background,
-  so they stand out more on every theme and with every colouring. An exposed
-  colour gets no more than its brightest channel has room for, so it keeps its hue and does not
-  turn pale; a peak at full level is already as bright as it gets. Caps, grid and text stay.
+  so they stand out more on every theme and with every colouring. An exposed colour
+  gets no more than its brightest channel has room for, so it keeps its hue and does not turn
+  pale; a peak at full level is already as bright as it gets. Caps, grid and text stay.
+- A soft light in the theme's accent comes up behind the cover with the pulse (`glow.rs`).
+  gpui has no blur, so it is one small image (`TEXEL`), baked off the UI thread per cover
+  size and colour; a pulse only changes its opacity, and between pulses nothing is drawn.
+  Its outermost texels are clipped: stretched, they take in a neighbour in the atlas. An
+  accent that is a dark grey, as in the default light theme, gives no light (`shines`): it
+  would be a second shadow.
+  A cover up to `TOLERANCE` larger or smaller (the control bar sliding in) stretches it, and
+  a new one replaces it when it is ready. It goes through `drop_atlas_tile` when replaced and
+  when the response ends.
+- The cover view places it first, `absolute`, so it takes no room: under the shadow, inside
+  the cover's page, so it slides with it; under the rays for Rays, where it stays with
+  them. On each side it fades out inside the free space (`StackLayout::room`): the view clips
+  it at the title bar and the lyrics panel, and a cut would show. It does not tilt: it is full
+  under the whole cover, so a tilted one uncovers no gap.
+- The cover itself never scales with a beat: a tilted one would be redrawn on the CPU.
 - The analyzer style measures, so it does not answer (`shows_beats`) and the switch is
   disabled with it.
 - No pulse at all with reduced motion: `App::reduce_motion` or the system's setting, read

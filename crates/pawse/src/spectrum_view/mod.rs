@@ -1,5 +1,6 @@
 mod bars;
 mod edge;
+mod glow;
 mod paint;
 mod ramp;
 mod rings;
@@ -23,6 +24,8 @@ use crate::services::Services;
 use crate::settings_store::{SettingsStore, SpectrumFrameRate, SpectrumStyle};
 use crate::theme_colors::Colors;
 use edge::Edge;
+use glow::Glow;
+pub use glow::{GlowFrame, Room, glow_under};
 use paint::{Area, Coloring, Frame, Palette};
 use ramp::Ramp;
 
@@ -145,6 +148,9 @@ pub struct SpectrumView {
     analyzer: Analyzer,
     beat: Beat,
     beat_response: bool,
+    /// Whether the picture answers the beat as of the last tick.
+    feels_beats: bool,
+    glow: Glow,
     /// The system's own setting, and when it was last read.
     motion_reduced: bool,
     motion_at: Option<Instant>,
@@ -188,6 +194,8 @@ impl SpectrumView {
             analyzer: Analyzer::new(),
             beat: Beat::default(),
             beat_response: false,
+            feels_beats: false,
+            glow: Glow::default(),
             motion_reduced: false,
             motion_at: None,
             track: None,
@@ -237,8 +245,8 @@ impl SpectrumView {
         }
     }
 
-    /// Whether the picture answers the beat now; ends the pulse when it does not.
-    fn feels_beats(&mut self, now: Instant, cx: &Context<Self>) -> bool {
+    /// Decides whether the picture answers the beat now; ends the pulse when it does not.
+    fn refresh_beat(&mut self, now: Instant, cx: &mut Context<Self>) {
         let mut feels = self.beat_response && paint::shows_beats(self.style) && !cx.reduce_motion();
         if feels {
             if self
@@ -250,10 +258,31 @@ impl SpectrumView {
             }
             feels = !self.motion_reduced;
         }
+        self.feels_beats = feels;
         if !feels {
-            self.beat.reset();
+            self.end_beat(cx);
         }
-        feels
+    }
+
+    fn end_beat(&mut self, cx: &mut Context<Self>) {
+        self.feels_beats = false;
+        self.beat.reset();
+        self.glow.release(cx);
+    }
+
+    /// The light behind a cover of this size while a beat pulses.
+    pub fn glow(
+        &mut self,
+        cover: (f32, f32),
+        room: Room,
+        color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Option<GlowFrame> {
+        if !self.feels_beats {
+            return None;
+        }
+        let pulse = self.beat.pulse();
+        self.glow.frame(cover, room, color, pulse, cx)
     }
 
     pub fn set_cover(&mut self, cover: Option<Arc<RenderImage>>) {
@@ -316,7 +345,7 @@ impl SpectrumView {
                 tap.set_active(false);
             }
             self.analyzer.reset();
-            self.beat.reset();
+            self.end_beat(cx);
             self.motion_at = None;
             self.hover = None;
             self.readout = None;
@@ -363,7 +392,11 @@ impl SpectrumView {
             store.spectrum_shade_by_level(),
         );
         let caps = store.spectrum_peak_caps();
-        self.beat_response = store.spectrum_beat_response();
+        let beat_response = store.spectrum_beat_response();
+        if self.beat_response && !beat_response {
+            self.end_beat(cx);
+        }
+        self.beat_response = beat_response;
         if coloring != self.coloring || caps != self.caps || edge_colors != self.edge_colors {
             self.edge_colors = edge_colors;
             self.coloring = coloring;
@@ -455,7 +488,7 @@ impl SpectrumView {
                 spectrum::window_len(read_at) / 2,
             )
         });
-        let feels_beats = self.feels_beats(now, cx);
+        self.refresh_beat(now, cx);
         let rate = heard.map(|heard| heard.rate);
         if rate.is_none()
             && self
@@ -484,7 +517,7 @@ impl SpectrumView {
         }
         self.analyzer
             .update(rate, heard.map_or(0, |heard| heard.ahead), dt);
-        if feels_beats {
+        if self.feels_beats {
             let heard = heard.map(|heard| Heard {
                 samples: self.analyzer.signal_tail(read_at),
                 rate: heard.rate,

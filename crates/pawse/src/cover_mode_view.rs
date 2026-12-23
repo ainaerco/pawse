@@ -360,6 +360,8 @@ struct StackLayout {
     cover_w: f32,
     cover_h: f32,
     column_w: f32,
+    /// The free space around the cover, behind whatever else is drawn there.
+    room: spectrum_view::Room,
 }
 
 fn stack_layout(
@@ -413,6 +415,14 @@ fn stack_layout(
         SpectrumSlot::Below { .. } => max_w.min(spectrum_view::WIDE_MAX_WIDTH).max(cover_w),
         _ => cover_w,
     };
+    // The stack is centred between the drop and the strip.
+    let free_h = avail_h - drop - strip_h - cover_h - block_h - under;
+    let top = drop + free_h / 2. + reach;
+    let room = spectrum_view::Room {
+        side: (avail_w - cover_w) / 2.,
+        top,
+        bottom: avail_h - top - cover_h,
+    };
     StackLayout {
         spectrum,
         drop,
@@ -420,6 +430,7 @@ fn stack_layout(
         cover_w,
         cover_h,
         column_w,
+        room,
     }
 }
 
@@ -1224,6 +1235,7 @@ impl Render for CoverModeView {
             cover_w,
             cover_h,
             column_w,
+            room,
         } = stack_layout(
             avail_w,
             avail_h,
@@ -1246,6 +1258,16 @@ impl Render for CoverModeView {
             view.set_cover(shown_cover);
             view.set_wanted(wanted, cx);
         });
+        let glow = self.spectrum.update(cx, |view, cx| {
+            view.glow((cover_w, cover_h), room, bar_colors.accent, cx)
+        });
+        // Under the rays the glow stays with them, else it belongs to the cover and slides
+        // with it.
+        let (ring_glow, cover_glow) = if spectrum.reach() > 0. {
+            (glow, None)
+        } else {
+            (None, glow)
+        };
 
         let bar = show_bar.then(|| {
             let row = self.controls_row(bar_colors, play_icon, play_label, show_controls, cx);
@@ -1315,6 +1337,11 @@ impl Render for CoverModeView {
                     .relative()
                     .w(px(cover_w))
                     .h(px(cover_h))
+                    .children(
+                        cover_glow
+                            .clone()
+                            .map(|glow| spectrum_view::glow_under(glow, 0.)),
+                    )
                     .child(cover_tilt::shadow_under(rest.clone()))
                     .child(cover_layer(
                         thumb,
@@ -1383,6 +1410,7 @@ impl Render for CoverModeView {
                 .relative()
                 .w(px(cover_w))
                 .h(px(cover_h))
+                .children(cover_glow.map(|glow| spectrum_view::glow_under(glow, 0.)))
                 .child(cover_tilt::shadow_under(shadow))
                 .child(flat)
                 .child(
@@ -1419,6 +1447,10 @@ impl Render for CoverModeView {
                             .relative()
                             .flex_shrink_0()
                             .p(px(spectrum.reach()))
+                            .children(
+                                ring_glow
+                                    .map(|glow| spectrum_view::glow_under(glow, spectrum.reach())),
+                            )
                             .child(ring)
                             .child(cover_square),
                         (None, None) => cover_square,
@@ -1579,6 +1611,39 @@ mod tests {
             );
             assert_eq!(layout.column_w, spectrum_view::WIDE_MAX_WIDTH, "{style:?}");
             assert!(layout.cover_w < layout.column_w, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn the_room_around_the_cover_is_what_the_centred_stack_leaves() {
+        for style in [
+            SpectrumStyle::Bars,
+            SpectrumStyle::Rays,
+            SpectrumStyle::Cover,
+            SpectrumStyle::Silhouette,
+        ] {
+            for (w, h) in [(1400., 900.), (700., 1200.), (3000., 1600.)] {
+                let layout = stack_layout(w, h, Some(1.4), Some(style), 76., 136., true);
+                let room = layout.room;
+                let reach = layout.spectrum.reach();
+                assert!(room.side >= super::COVER_MARGIN - 1e-2, "{layout:?}");
+                assert!(
+                    room.top >= super::SPECTRUM_MARGIN_V + reach - 1e-2,
+                    "{layout:?}"
+                );
+                assert!((room.top + layout.cover_h + room.bottom - h).abs() < 1e-2);
+                // Under the cover are the caption, the block or strip and as much margin again.
+                let under = match layout.spectrum {
+                    SpectrumSlot::Below { gap, height } => gap + height,
+                    SpectrumSlot::Strip { height } => height,
+                    _ => 0.,
+                };
+                let margin = room.top - layout.drop;
+                assert!(
+                    (room.bottom - margin - under - 76.).abs() < 1e-1,
+                    "{layout:?}"
+                );
+            }
         }
     }
 
