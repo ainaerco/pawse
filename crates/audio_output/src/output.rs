@@ -23,7 +23,7 @@ use device::DeviceManager;
 use parking_lot::{Mutex, RwLock};
 
 use crate::ring_buffer::AudioRingBuffer;
-pub use crate::tap::SignalTap;
+pub use crate::tap::{Heard, SignalTap};
 
 enum OutputMode {
     Shared(CpalOutputStream),
@@ -177,6 +177,7 @@ enum SelectionOpen {
 }
 
 fn tap_ring(tap: &Arc<SignalTap>, config: &OutputConfig) -> Arc<AudioRingBuffer> {
+    tap.drop_queued();
     tap.set_format(config.sample_rate, u16::from(config.channels));
     Arc::new(AudioRingBuffer::with_tap(
         calc_buffer_size(config),

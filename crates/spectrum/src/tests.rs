@@ -24,7 +24,7 @@ fn noise(analyzer: &mut Analyzer, seed: &mut u64, amplitude: f32) {
 
 fn run(analyzer: &mut Analyzer, rate: Option<u32>, seconds: f32) {
     for _ in 0..(seconds / FRAME).round() as usize {
-        analyzer.update(rate, FRAME);
+        analyzer.update(rate, 0, FRAME);
     }
 }
 
@@ -96,7 +96,7 @@ fn tilt_lifts_the_highs_by_its_slope() {
         let mut sum = 0.0;
         for _ in 0..30 {
             noise(&mut analyzer, &mut seed, 0.5);
-            analyzer.update(Some(48_000), FRAME);
+            analyzer.update(Some(48_000), 0, FRAME);
             sum += level_near(&analyzer, 8_000.0) - level_near(&analyzer, 125.0);
         }
         sum / 30.0
@@ -191,4 +191,84 @@ fn a_sine_is_centered_on_its_frequency(#[case] hz: f32) {
         .collect();
     let center = (hump[0] * hump[hump.len() - 1]).sqrt();
     assert!((center / hz).log2().abs() < 1.0 / 24.0, "{center} vs {hz}");
+}
+
+const SHARPEST: Settings = Settings {
+    smoothing_octaves: 1.0 / 12.0,
+    tilt_db_per_octave: 4.5,
+    release_seconds: 0.16,
+};
+
+#[rstest]
+#[case::cd(44_100)]
+#[case::dat(48_000)]
+#[case::hires(96_000)]
+fn a_centered_window_shows_a_tone_when_it_starts(#[case] rate: u32) {
+    let tone = timing::tone_start(rate);
+    let half = window_len(rate) as f64 / 2.0 / f64::from(rate);
+    let reach = |ahead| {
+        timing::play(&tone, SHARPEST, 200, 240.0, ahead).reach_ms(tone.hits[0], 1_000.0, 6.0)
+    };
+    let (trailing, centered) = (reach(0.0), reach(half));
+    assert!((-5.0..=25.0).contains(&centered), "{centered} ms");
+    assert!(trailing <= 75.0, "{trailing} ms");
+    assert!(trailing >= centered + 20.0, "{trailing} vs {centered} ms");
+}
+
+#[rstest]
+#[case::metronome(timing::metronome(44_100), 2_000.0, 40.0)]
+#[case::kick(timing::kick(44_100), 55.0, 15.0)]
+#[case::hats(timing::hats(44_100), 10_000.0, 12.0)]
+fn the_curve_falls_between_hits(
+    #[case] sound: timing::Sound,
+    #[case] hz: f32,
+    #[case] at_least: f64,
+) {
+    let hits = timing::play(&sound, SHARPEST, 200, 120.0, 0.0).hits(&sound.hits, hz);
+    assert!(hits.gap_db >= at_least, "{}: {hits:?}", sound.name);
+}
+
+#[rstest]
+#[case::metronome(timing::metronome(44_100), 2_000.0)]
+#[case::kick(timing::kick(44_100), 55.0)]
+#[case::hats(timing::hats(44_100), 10_000.0)]
+fn a_centered_window_shows_hits_when_they_sound(#[case] sound: timing::Sound, #[case] hz: f32) {
+    let half = window_len(sound.rate) as f64 / 2.0 / f64::from(sound.rate);
+    let hits = timing::play(&sound, SHARPEST, 200, 240.0, half).hits(&sound.hits, hz);
+    let rise = hits.rise_ms.unwrap();
+    assert!(rise.abs() <= 30.0, "{}: {hits:?}", sound.name);
+    assert!(
+        (0.0..=60.0).contains(&hits.peak_ms),
+        "{}: {hits:?}",
+        sound.name
+    );
+}
+
+#[rstest]
+#[case::third(1.0 / 3.0)]
+#[case::twelfth(1.0 / 12.0)]
+fn shorter_windows_read_noise_at_the_same_level(#[case] smoothing_octaves: f32) {
+    let mut analyzer = Analyzer::new();
+    analyzer.set_points(200);
+    analyzer.set_settings(Settings {
+        smoothing_octaves,
+        tilt_db_per_octave: 0.0,
+        release_seconds: 0.05,
+    });
+    let mut seed = 0x9E37_79B9_7F4A_7C15;
+    let (mut low, mut high) = (0.0, 0.0);
+    for _ in 0..100 {
+        noise(&mut analyzer, &mut seed, 0.5);
+        analyzer.update(Some(48_000), 4_096, FRAME);
+        low += level_near(&analyzer, 200.0) / 100.0;
+        high += level_near(&analyzer, 12_000.0) / 100.0;
+    }
+    assert!((high - low).abs() < 2.0, "{low} vs {high}");
+}
+
+#[test]
+fn bass_notes_a_fifth_apart_stay_separate() {
+    let notes = timing::bass_pair(44_100, 55.0, 82.41);
+    let dip = timing::play(&notes, SHARPEST, 400, 60.0, 0.0).dip_db(55.0, 82.41);
+    assert!(dip > 12.0, "{dip} dB");
 }

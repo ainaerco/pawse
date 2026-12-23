@@ -13,20 +13,37 @@ drawing, styles and the frame loop (`pawse/src/spectrum_view/doc.md`).
 - `lib.rs` — `Analyzer`, `Settings`, `ZONES`, `window_len`, the axis (`position`,
   `frequency`, `zone_of`).
 - `tests.rs` — calibration, tilt, release and peak hold, Nyquist, resampling on a new point
-  count.
+  count, and how generated sounds come out over time.
+- `timing.rs` — test only: generated sounds with known hit times (metronome, hi-hats, kick,
+  tone start, bass notes), `play` to run them through an `Analyzer` frame by frame, and the
+  delay, gap and dip measurements. `play`'s `ahead` is how far the queue reaches past
+  the moment being heard.
+- `examples/timing.rs` — prints those measurements and writes the sounds to a WAV file:
+  `cargo run --release -p spectrum --example timing -- target/spectrum-timing.wav`.
 
 ## Spec
 
-- The window is about 170 ms at any rate (`window_len`: next power of two, 4096–32768), so
-  bass resolution does not drop on hi-res files. `signal_mut` is always `MAX_WINDOW` long;
-  only its last `window_len(rate)` samples are analysed.
+- The longest window is about 170 ms at any rate (`window_len`: next power of two,
+  4096–32768), so bass resolution does not drop on hi-res files. `signal_mut` is always
+  `MAX_WINDOW` long; only its last `window_len(rate)` samples are analysed.
+- Three window lengths (`TIERS`: full, half, quarter). Each point uses the shortest that
+  still gives its smoothing band `BINS_PER_BAND` bins, fading between neighbours, so the
+  bass keeps the long window and the treble follows hits 125 ms apart; wider smoothing
+  switches lower. Levels are per bin of the longest window through every tier, so noise and
+  steady tones read the same as with one window (pink noise within about 1 dB); a short hit
+  reads higher, being averaged with less of what surrounds it. The shortest stays at a
+  quarter: shorter ones would fit between two frames at 60 fps and miss hits.
+- `update`'s `ahead` says how many samples of the window are still to be heard, and every
+  tier is centred on the moment being heard. With fewer than half a window ahead a tier ends
+  at the newest sample instead, so its picture lags; it is never padded with silence, whose
+  edge would splash over the whole spectrum.
 - Blackman window, FFT normalised by 1/N. Point levels are per-bin power averaged over
   `smoothing_octaves` around the point (a band narrower than 1.5 bins interpolates instead),
   calibrated so a full-scale sine at a bin centre reads 0 dB, then
   `+ tilt × log2(f / 1 kHz)`. A wider band reads a sine lower; that is the averaging, not a
   bug.
 - Zone levels are the sum of power in the zone as dBFS RMS against a full-scale sine
-  (`4·ΣP / mean(w²)`), with no tilt. They are a different quantity from the point levels;
+  (`4·ΣP / mean(w²)`) over the longest window, with no tilt. They are a different quantity from the point levels;
   the analyzer style labels them separately.
 - Ballistics are in dB: attack 12 ms, release `release_seconds`; peaks hold 1.4 s, then
   fall 14 dB/s. `update(None, dt)` is silence: everything releases towards `SILENCE_DB`.
