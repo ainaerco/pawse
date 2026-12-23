@@ -231,7 +231,12 @@ by: always on Linux, the setting on macOS, never on Windows.
   picture. `push` is both at once, for AirPlay, whose 2 s latency is look-ahead enough.
 - A `clear` or a new ring calls `drop_queued`: what was queued and not played is forgotten,
   and the next samples follow the last played one. A callback mid-pop at that moment would
-  leave the positions apart, so the ring calls `realign` before each write.
+  leave the positions apart, so the ring calls `realign` before each write. `drop_queued`
+  never meets a `queue`: `clear` comes from the engine thread, which also writes, and a swap
+  takes the old stream out under the `current` lock a write holds.
+- The positions count frames, so the ring must only move whole ones: its capacity, the
+  engine's batches and every callback's block are multiples of the channel count, which
+  makes a partial write or pop one too.
 - Timing: each `play` records when its first frame is heard (`now + latency`); `read` returns
   the window that ends `ahead` frames past the one being heard now, or at the newest queued
   one (`Heard::ahead` says which), so the picture follows the sound, not the callback. The

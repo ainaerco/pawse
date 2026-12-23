@@ -1369,6 +1369,40 @@ mod tests {
     }
 
     #[test]
+    fn partial_writes_and_pops_keep_the_tap_in_step() {
+        for (rate, channels) in [(44_100, 2), (44_100, 6), (22_050, 3)] {
+            let tap = Arc::new(SignalTap::new());
+            let config = OutputConfig {
+                sample_rate: rate,
+                channels,
+                bit_depth: 16,
+            };
+            let ring = tap_ring(&tap, &config);
+            tap.set_active(true);
+            let channels = usize::from(channels);
+            let batch = vec![0.5; 4_096 * channels];
+            let mut block = vec![0.0; 441 * channels];
+            let mut left = 0;
+            for _ in 0..500 {
+                if left == 0 {
+                    left = batch.len();
+                }
+                let written = ring.push_slice(&batch[batch.len() - left..]);
+                assert_eq!(written % channels, 0);
+                left -= written;
+                assert_eq!(ring.pop_slice(&mut block) % channels, 0);
+            }
+            let queued = ring.len() / channels;
+            let heard = tap.read(&mut [0.0; 8], usize::MAX >> 1).unwrap();
+            assert!(
+                (queued..=queued + 441).contains(&heard.ahead),
+                "{} ahead, {queued} queued",
+                heard.ahead
+            );
+        }
+    }
+
+    #[test]
     fn play_intent_changed_mid_swap_lands_on_the_new_stream() {
         let out = Output::new();
         {
