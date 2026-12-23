@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,13 +15,15 @@ use gpui_component::{
     scroll::{ScrollableElement, ScrollbarAxis},
     v_flex, v_virtual_list,
 };
-use music_library::{AlbumShelf, AlbumSummary};
+use music_library::{AlbumSearchEntry, AlbumShelf, AlbumSummary};
+use nucleo_matcher::{Config, Matcher};
 use ui_resources::i18n::home_strings;
 
+use crate::fuzzy::fuzzy_scored;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::albums_grid::{TileParams, TileSubtitle, album_tile};
 use crate::library_views::albums_view::{
-    AlbumSelectedEvent, OpenLibrarySettings, empty_library, has_music_sources,
+    AlbumSelectedEvent, OpenLibrarySettings, empty_library, has_music_sources, no_matches,
 };
 use crate::library_views::cover_grid::{
     self, GRID_PAD_X, GridCovers, MeasuredGrid, TILE_GAP, TILE_PAD,
@@ -33,6 +37,8 @@ const TOP_PADDING: f32 = 8.;
 const HEADER_HEIGHT: f32 = 44.;
 const SHELF_GAP: f32 = 12.;
 const SHELF_LIMIT: usize = 40;
+/// Shelves load whole, so a search reaches past the tiles that fit.
+const WHOLE_SHELF: usize = u32::MAX as usize;
 const WINDOW_SECS: u64 = 90 * 24 * 60 * 60;
 const FORGOTTEN_MIN_LISTENS: u32 = 5;
 
@@ -86,6 +92,11 @@ impl ShelfKind {
     }
 }
 
+struct Ranked {
+    kind: ShelfKind,
+    albums: Vec<AlbumSummary>,
+}
+
 struct Tile {
     album: AlbumSummary,
     title: SharedString,
@@ -105,6 +116,11 @@ enum Item {
 }
 
 pub struct HomeView {
+    ranked: Vec<Ranked>,
+    search_entries: Vec<AlbumSearchEntry>,
+    filter: String,
+    matcher: Matcher,
+    /// What is on screen: the non-empty shelves after the search.
     shelves: Vec<Shelf>,
     loaded: bool,
     items: Rc<Vec<Item>>,
@@ -157,6 +173,10 @@ impl HomeView {
         });
 
         let mut this = Self {
+            ranked: Vec::new(),
+            search_entries: Vec::new(),
+            filter: String::new(),
+            matcher: Matcher::new(Config::DEFAULT),
             shelves: Vec::new(),
             loaded: false,
             items: Rc::new(Vec::new()),
@@ -178,17 +198,65 @@ impl HomeView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let library = cx.global::<Services>().library.clone();
-        let load = cx.background_spawn(async move { load_shelves(&library, unix_now()) });
+        let load = cx.background_spawn(async move {
+            (
+                load_shelves(&library, unix_now()),
+                library.album_search_entries(),
+            )
+        });
         self.load_task = Some(cx.spawn(async move |this, cx| {
-            let shelves = load.await;
+            let (ranked, search_entries) = load.await;
             this.update(cx, |this, cx| {
-                this.shelves = shelves;
+                this.ranked = ranked;
+                this.search_entries = search_entries;
                 this.loaded = true;
-                this.rebuild_items();
+                this.rebuild_shelves();
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    pub fn set_filter(&mut self, query: &str, cx: &mut Context<Self>) {
+        let trimmed = query.trim();
+        if trimmed == self.filter {
+            return;
+        }
+        self.filter = trimmed.to_string();
+        self.rebuild_shelves();
+        cover_grid::scroll_to_top(&self.scroll_handle);
+        cx.notify();
+    }
+
+    fn rebuild_shelves(&mut self) {
+        let scores = (!self.filter.is_empty()).then(|| {
+            fuzzy_scored(
+                &mut self.matcher,
+                &self.filter,
+                self.search_entries
+                    .iter()
+                    .map(|entry| (entry.album_id, entry.haystack.as_str())),
+            )
+            .into_iter()
+            .collect()
+        });
+        self.shelves = self
+            .ranked
+            .iter()
+            .map(|shelf| Shelf {
+                kind: shelf.kind,
+                tiles: shelf_picks(&shelf.albums, scores.as_ref())
+                    .into_iter()
+                    .map(|album| Tile {
+                        title: album.title.clone().into(),
+                        artist: album.artist_name.clone().into(),
+                        album: album.clone(),
+                    })
+                    .collect(),
+            })
+            .filter(|shelf| !shelf.tiles.is_empty())
+            .collect();
+        self.rebuild_items();
     }
 
     fn rebuild_items(&mut self) {
@@ -303,23 +371,35 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-fn load_shelves(library: &LibraryService, now: u64) -> Vec<Shelf> {
+fn load_shelves(library: &LibraryService, now: u64) -> Vec<Ranked> {
     ShelfKind::ALL
         .into_iter()
-        .map(|kind| Shelf {
+        .map(|kind| Ranked {
             kind,
-            tiles: library
-                .shelf_albums(kind.query(now), SHELF_LIMIT)
-                .into_iter()
-                .map(|album| Tile {
-                    title: album.title.clone().into(),
-                    artist: album.artist_name.clone().into(),
-                    album,
-                })
-                .collect(),
+            albums: library.shelf_albums(kind.query(now), WHOLE_SHELF),
         })
-        .filter(|shelf| !shelf.tiles.is_empty())
         .collect()
+}
+
+/// A search puts the best match first, since a shelf shows one row and does not scroll;
+/// equal matches keep the shelf's own order.
+fn shelf_picks<'a>(
+    albums: &'a [AlbumSummary],
+    scores: Option<&HashMap<i64, u32>>,
+) -> Vec<&'a AlbumSummary> {
+    let mut picks: Vec<&AlbumSummary> = match scores {
+        None => albums.iter().take(SHELF_LIMIT).collect(),
+        Some(scores) => {
+            let mut found: Vec<_> = albums
+                .iter()
+                .filter_map(|album| Some((*scores.get(&album.id)?, album)))
+                .collect();
+            found.sort_by_key(|(score, _)| Reverse(*score));
+            found.into_iter().map(|(_, album)| album).collect()
+        }
+    };
+    picks.truncate(SHELF_LIMIT);
+    picks
 }
 
 fn shelf_items(shelves: usize) -> Vec<Item> {
@@ -360,6 +440,11 @@ impl EventEmitter<OpenLibrarySettings> for HomeView {}
 impl Render for HomeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.loaded && self.shelves.is_empty() {
+            if self.ranked.iter().any(|shelf| !shelf.albums.is_empty()) {
+                return v_flex()
+                    .size_full()
+                    .child(no_matches(tr().no_albums_match.clone()));
+            }
             if !has_music_sources(cx) {
                 return empty_library(tr().no_music_sources.clone(), cx);
             }
@@ -438,6 +523,34 @@ mod tests {
                 Item::Strip(1),
             ]
         );
+    }
+
+    fn album(id: i64) -> AlbumSummary {
+        AlbumSummary {
+            id,
+            title: id.to_string(),
+            year: None,
+            cover_art_id: None,
+            artist_name: String::new(),
+            artist_id: None,
+        }
+    }
+
+    fn picked(albums: &[AlbumSummary], scores: Option<&HashMap<i64, u32>>) -> Vec<i64> {
+        shelf_picks(albums, scores).iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn a_search_reaches_the_whole_shelf_best_match_first_then_shelf_order() {
+        let last = SHELF_LIMIT as i64 + 10;
+        let albums: Vec<_> = (1..=last).map(album).collect();
+        assert_eq!(
+            picked(&albums, None),
+            (1..=SHELF_LIMIT as i64).collect::<Vec<_>>()
+        );
+        let scores = HashMap::from([(5, 50), (2, 50), (last, 90), (999, 90)]);
+        assert_eq!(picked(&albums, Some(&scores)), [last, 2, 5]);
+        assert!(picked(&albums, Some(&HashMap::new())).is_empty());
     }
 
     #[test]

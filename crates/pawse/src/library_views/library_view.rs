@@ -308,8 +308,9 @@ impl LibraryView {
         }
         match self.stack.last() {
             Some(NavEntry::Root(LibraryRootTab::Home)) => {
-                self.albums_view.update(cx, |v, cx| v.set_filter(query, cx));
-                cx.notify();
+                if let Some(home) = &self.home {
+                    home.view.update(cx, |v, cx| v.set_filter(query, cx));
+                }
             }
             Some(NavEntry::Root(LibraryRootTab::Albums)) => {
                 self.albums_view.update(cx, |v, cx| v.set_filter(query, cx));
@@ -606,9 +607,6 @@ impl Render for LibraryView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().relative().size_full().child(match self.stack.last() {
             Some(NavEntry::Root(LibraryRootTab::Home)) => match &self.home {
-                Some(_) if !self.root_query.is_empty() => {
-                    v_flex().size_full().child(self.albums_view.clone())
-                }
                 Some(home) => v_flex().size_full().child(home.view.clone()),
                 None => v_flex().size_full(),
             },

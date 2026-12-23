@@ -208,8 +208,10 @@ trigger (`main_view/doc.md`).
   or 5 counted listens that were neither played nor new in those 90 days.
 - The History button sits in the first shelf's header, whichever shelf that is, and
   under the empty message.
-- Home has no list of its own to search: while the shared `root_query` is set, `LibraryView`
-  shows the Albums view with it.
+- A search on Home filters every shelf by the Albums tab's haystacks. Shelves load whole,
+  not just the tiles that fit, so it reaches every album (Recently added holds them all).
+  Matches go best first, ties in shelf order, because one row shows only the first few;
+  shelves with no match are dropped.
 - `HistoryChanged` is sent by `scrobble_bridge` once a play is written, so a track shows
   up when it ends or is skipped, not when it starts. The quit path sends nothing.
 - `HistoryView` lists the last `HISTORY_LIMIT` plays, newest first, in local days. "Today"
