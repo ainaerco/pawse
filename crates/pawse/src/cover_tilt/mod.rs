@@ -127,7 +127,10 @@ impl CoverTilt {
             self.system_reduced = window_level::system_reduce_motion();
         }
         self.pointer = pointer;
-        cx.notify();
+        // With reduced motion there is nothing to redraw.
+        if !(self.system_reduced || cx.reduce_motion()) {
+            cx.notify();
+        }
     }
 
     /// `release`, and forgets the pointer and the shadow: for when the cover leaves the
@@ -232,7 +235,12 @@ impl CoverTilt {
             .filter(|p| Arc::ptr_eq(&p.origin, &cover))
             .map(|p| p.source.clone())
         else {
-            return flat;
+            // While a new picture is scaled (the full-size art replacing the thumbnail),
+            // the last card stays up, so the cover does not snap flat under its shadow.
+            return self.drawn.as_ref().map_or(flat, |d| TiltFrame {
+                image: Some(d.image.clone()),
+                outset: d.card.margin() as f32 / scale,
+            });
         };
 
         let (target, tau) = match self.pointer {

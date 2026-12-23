@@ -18,8 +18,8 @@ leaves the window. One `CoverTilt` entity, held by `CoverModeView`; the mini pla
 
 - gpui has no 3D transform for images, so the tilted cover is drawn on the CPU into a new
   `RenderImage` each time the pose or size changes; the previous one is released with
-  `drop_atlas_tile`. At rest nothing is drawn or held beyond the prepared copy, and the
-  view paints its usual flat layers.
+  `drop_atlas_tile`. At rest no card is drawn, only the prepared copy and the shadow
+  image are held, and the view paints its usual flat layers.
 - The cover is first scaled once, off the UI thread, to the drawn size (at most
   `MAX_SIDE`); the card stays flat until that copy is ready. The warp runs in `render` on
   up to `MAX_THREADS` scoped threads.
