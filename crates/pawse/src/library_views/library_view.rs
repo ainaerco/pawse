@@ -131,6 +131,8 @@ struct GenresRoot {
 
 pub struct LibraryView {
     stack: Vec<NavEntry>,
+    /// The search shared by the root tabs; pages keep their own.
+    root_query: String,
     albums_view: Entity<AlbumsView>,
     artists_view: Entity<ArtistsView>,
     genres: Option<GenresRoot>,
@@ -201,12 +203,12 @@ impl LibraryView {
             if !matches!(this.stack.first(), Some(NavEntry::Root(_))) {
                 this.stack = vec![NavEntry::Root(LibraryRootTab::Albums)];
             }
-            cx.emit(LibraryViewEvent::StateChanged);
-            cx.notify();
+            this.stack_changed(cx);
         });
 
         Self {
             stack: vec![NavEntry::Root(LibraryRootTab::Albums)],
+            root_query: String::new(),
             albums_view,
             artists_view,
             genres: None,
@@ -265,11 +267,23 @@ impl LibraryView {
             self.ensure_genres_view(cx);
         }
         self.stack = vec![NavEntry::Root(tab)];
+        self.stack_changed(cx);
+    }
+
+    /// A root tab coming back on screen may hold an older query than the shared one.
+    fn stack_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(NavEntry::Root(_)) = self.stack.last() {
+            let query = self.root_query.clone();
+            self.apply_search(&query, cx);
+        }
         cx.emit(LibraryViewEvent::StateChanged);
         cx.notify();
     }
 
     pub fn apply_search(&mut self, query: &str, cx: &mut Context<Self>) {
+        if let Some(NavEntry::Root(_)) = self.stack.last() {
+            self.root_query = query.trim().to_string();
+        }
         match self.stack.last() {
             Some(NavEntry::Root(LibraryRootTab::Albums)) => {
                 self.albums_view.update(cx, |v, cx| v.set_filter(query, cx));
@@ -303,11 +317,23 @@ impl LibraryView {
         }
     }
 
+    pub fn search_query(&self, cx: &App) -> String {
+        let query = match self.stack.last() {
+            Some(NavEntry::Root(_)) => &self.root_query,
+            Some(NavEntry::AlbumTracks { view, .. }) => view.read(cx).filter(),
+            Some(NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. }) => {
+                view.read(cx).filter()
+            }
+            Some(NavEntry::PlaylistTracks { view, .. }) => view.read(cx).filter(),
+            None => "",
+        };
+        query.to_string()
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.stack.len() > 1 {
             self.stack.pop();
-            cx.emit(LibraryViewEvent::StateChanged);
-            cx.notify();
+            self.stack_changed(cx);
         }
     }
 

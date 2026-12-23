@@ -298,6 +298,10 @@ impl TracksView {
         (items, item_sizes_vec)
     }
 
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
     pub fn set_filter(&mut self, query: &str, cx: &mut Context<Self>) {
         let trimmed = query.trim().to_string();
         if trimmed == self.filter {

@@ -178,11 +178,11 @@ Integrations:
 ## Main view (`main_view.rs`, `window_title_bar.rs`)
 
 - The content area shows one of: cover mode, Settings, Tools, the library. Settings and
-  Tools are exclusive overlays; opening either calls `leave_overlays` (clear search,
-  leave cover mode) and closes the other. `LibraryView` keeps its navigation stack
+  Tools are exclusive overlays; opening either calls `leave_overlays` (drop search
+  focus, leave cover mode) and closes the other. `LibraryView` keeps its navigation stack
   underneath.
-- `toggle_cover_mode` (header button and footer cover) closes both screens and clears
-  the search first, so leaving cover mode lands in the library. Escape only leaves cover
+- `toggle_cover_mode` (header button and footer cover) closes both screens and drops
+  search focus first; the search text stays for the way back. Escape only leaves cover
   mode, else it propagates.
 - Tools: `ToolsView` is created once with `MainView`, so tool state survives closing the
   screen. Entry points: the header button (drawn only with `tools_enabled` and no screen

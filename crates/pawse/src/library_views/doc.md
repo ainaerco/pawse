@@ -46,7 +46,10 @@ trigger (`main_view/doc.md`).
 
 - `stack[0]` is always `Root(tab)`; a page pushes a frame that owns its view and the
   view's subscriptions. Only the top frame renders and gets the search query; frames
-  below stay live but unmounted. A tab click resets to `[Root(tab)]`, back pops one
+  below stay live but unmounted. The root tabs share one query (`root_query`),
+  applied whenever a root comes on screen; each page keeps its own and starts unfiltered.
+  `MainView::sync_search` refills the search field from `search_query` after every stack
+  change. A tab click resets to `[Root(tab)]`, back pops one
   frame; jumps from now-playing, the footer and cover mode push frames too. On a page
   `current_tab()` is `None` and `MainView` keeps the previous tab lit.
 - Genres is optional (Settings, off by default): its view is built on first visit and
