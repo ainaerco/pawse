@@ -399,6 +399,20 @@ plays of tracks that left the catalog show only in the tallies;
 `same_artist_track_ids(ids)` returns every track credited, in any position, to the first
 artist of one of the given tracks.
 
+The Home tab and the History page read `plays` too (`pawse/src/library_views/doc.md`):
+
+- `shelf_albums(AlbumShelf, limit)` groups by `tracks.album_id`, so tracks without an
+  album are on no shelf. A listen counts (`PLAY_COUNTS`) at half the track or 4 minutes,
+  or when the row is `qualified`. It is not read from `qualified` alone: that needs a
+  scrobbling service, so without one every play would count for nothing. Imported plays
+  have no `played_secs` and are covered by `qualified`.
+- "Added" is `media_items.created_at`, when this database first saw the item, not the
+  file's date: a first scan dates the whole library at once. Recently added takes an
+  album's newest track. `Forgotten` takes its oldest and wants it before the cutoff, so
+  a liked album just imported is not forgotten.
+- `play_history` keeps repeats and tracks that left the catalog (`available: false`), and
+  skips plays with no `track_id`: nothing there can be played.
+
 ## Sound vectors (`track_embeddings`)
 
 One row per `(item_id, version)`: the `audio_embedding` vector (`DIM` f32

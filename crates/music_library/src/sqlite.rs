@@ -13,12 +13,12 @@ use crate::album_artists::{AlbumTrackArtists, derive_album_artists};
 use crate::error::{LibraryError, Result};
 use crate::migrations::MIGRATIONS;
 use crate::models::{
-    AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
-    CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
-    ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track,
-    TrackAnalysis, TrackListing,
+    AlbumSearchEntry, AlbumShelf, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary,
+    ArtistTitles, CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, HistoryEntry, LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay,
+    PlayStats, PlayTally, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
+    StoredLyrics, Track, TrackAnalysis, TrackListing,
 };
 use crate::repository::{LibraryRepository, ScanWrite};
 
@@ -42,6 +42,9 @@ const PLAYLIST_ENTRY_COLUMNS: &str = "m.id, COALESCE(t.path, b.source_key, ''), 
     EXISTS(SELECT 1 FROM liked_track_ids lk WHERE lk.track_id = m.id), t.bitrate, \
     COALESCE(t.is_cue, 0), t.id IS NOT NULL";
 
+const PLAY_COUNTS: &str = "(p.qualified = 1 OR p.played_secs >= 240 \
+    OR (p.duration_secs > 0 AND p.played_secs * 2 >= p.duration_secs))";
+
 const PLACEHOLDER_SOURCE_ID: i64 = 1;
 
 fn map_track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -61,6 +64,65 @@ fn map_track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         is_cue: row.get::<_, i64>(12)? != 0,
         available: row.get::<_, i64>(13)? != 0,
     })
+}
+
+fn map_album_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AlbumSummary> {
+    Ok(AlbumSummary {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        year: row.get(2)?,
+        cover_art_id: row.get(3)?,
+        artist_name: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        artist_id: row.get::<_, Option<i64>>(5)?,
+    })
+}
+
+fn shelf_sql(shelf: AlbumShelf) -> String {
+    let picks = match shelf {
+        AlbumShelf::RecentlyPlayed => "SELECT t.album_id AS album_id, MAX(p.started_at) AS k1, \
+             0 AS k2 \
+             FROM plays p JOIN tracks t ON t.id = p.track_id \
+             WHERE t.album_id IS NOT NULL GROUP BY t.album_id"
+            .to_string(),
+        AlbumShelf::RecentlyAdded => "SELECT t.album_id AS album_id, MAX(m.created_at) AS k1, \
+             t.album_id AS k2 \
+             FROM tracks t JOIN media_items m ON m.id = t.id \
+             WHERE t.album_id IS NOT NULL GROUP BY t.album_id"
+            .to_string(),
+        AlbumShelf::MostPlayed { since } => format!(
+            "SELECT t.album_id AS album_id, COUNT(*) AS k1, MAX(p.started_at) AS k2 \
+             FROM plays p JOIN tracks t ON t.id = p.track_id \
+             WHERE t.album_id IS NOT NULL AND p.started_at >= {since} AND {PLAY_COUNTS} \
+             GROUP BY t.album_id"
+        ),
+        AlbumShelf::Forgotten {
+            before,
+            min_listens,
+        } => format!(
+            "SELECT o.album_id AS album_id, COALESCE(h.listens, 0) AS k1, \
+             -COALESCE(h.last_played, 0) AS k2 \
+             FROM ( \
+                 SELECT t.album_id AS album_id, MIN(m.created_at) AS added, \
+                     MAX(t.id IN (SELECT track_id FROM liked_track_ids)) AS liked \
+                 FROM tracks t JOIN media_items m ON m.id = t.id \
+                 WHERE t.album_id IS NOT NULL GROUP BY t.album_id \
+             ) o LEFT JOIN ( \
+                 SELECT t.album_id AS album_id, \
+                     SUM(COALESCE({PLAY_COUNTS}, 0)) AS listens, \
+                     MAX(p.started_at) AS last_played \
+                 FROM plays p JOIN tracks t ON t.id = p.track_id GROUP BY t.album_id \
+             ) h ON h.album_id = o.album_id \
+             WHERE (o.liked OR h.listens >= {min_listens}) \
+             AND o.added < {before} AND COALESCE(h.last_played, 0) < {before}"
+        ),
+    };
+    format!(
+        "SELECT a.id, a.title, a.year, a.cover_art_id, art.name, art.id \
+         FROM ({picks}) s JOIN albums a ON a.id = s.album_id \
+         LEFT JOIN album_artists aa ON aa.album_id = a.id AND aa.position = 0 \
+         LEFT JOIN artists art ON art.id = aa.artist_id \
+         ORDER BY s.k1 DESC, s.k2 DESC, a.id LIMIT ?1"
+    )
 }
 
 fn display_ordered_tracks(conn: &Connection, where_clause: &str) -> Result<Vec<Track>> {
@@ -1802,16 +1864,7 @@ impl LibraryRepository for SqliteLibrary {
             ORDER BY COALESCE(NULLIF(art.sort_name, ''), art.name), a.year, a.title
             "#,
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(AlbumSummary {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                year: row.get(2)?,
-                cover_art_id: row.get(3)?,
-                artist_name: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                artist_id: row.get::<_, Option<i64>>(5)?,
-            })
-        })?;
+        let rows = stmt.query_map([], map_album_row)?;
         let mut albums = rows
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(LibraryError::Database)?;
@@ -3940,6 +3993,39 @@ impl LibraryRepository for SqliteLibrary {
                 title: row.get(1)?,
                 album: row.get::<_, Option<String>>(2)?.filter(|a| !a.is_empty()),
                 started_at: row.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(LibraryError::Database)
+    }
+
+    fn shelf_albums(&self, shelf: AlbumShelf, limit: usize) -> Result<Vec<AlbumSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&shelf_sql(shelf))?;
+        let rows = stmt.query_map([limit as i64], map_album_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(LibraryError::Database)
+    }
+
+    fn play_history(&self, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT {PLAYLIST_ENTRY_COLUMNS}, p.started_at FROM ( \
+                 SELECT id, track_id, started_at FROM plays WHERE track_id IS NOT NULL \
+                 ORDER BY started_at DESC, id DESC LIMIT ?1 \
+             ) p \
+             JOIN media_items m ON m.id = p.track_id \
+             LEFT JOIN tracks t ON t.id = m.id \
+             LEFT JOIN media_bindings b ON b.id = ( \
+                 SELECT id FROM media_bindings WHERE item_id = m.id \
+                 ORDER BY present DESC, id LIMIT 1) \
+             ORDER BY p.started_at DESC, p.id DESC",
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            Ok(HistoryEntry {
+                track: map_track_row(row)?,
+                started_at: row.get::<_, i64>(14)? as u64,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()

@@ -8,6 +8,8 @@ use crate::library_views::albums_view::{AlbumSelectedEvent, AlbumsView, OpenLibr
 use crate::library_views::artists_view::{ArtistSelectedEvent, ArtistsView};
 use crate::library_views::genres_view::{GenreSelectedEvent, GenresView};
 use crate::library_views::grouped_tracks_view::GroupedTracksView;
+use crate::library_views::history_view::HistoryView;
+use crate::library_views::home_view::{HistorySelectedEvent, HomeView};
 use crate::library_views::liked_view::LikedView;
 use crate::library_views::playlist_tracks_view::PlaylistTracksView;
 use crate::library_views::playlists_view::{
@@ -30,6 +32,7 @@ pub enum LibraryViewEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryRootTab {
+    Home,
     Albums,
     Artists,
     Genres,
@@ -45,6 +48,7 @@ pub enum NavKey {
     Genre(music_library::GenreSummary),
     Playlist(i64),
     AllTracks,
+    History,
 }
 
 enum NavEntry {
@@ -69,6 +73,7 @@ enum NavEntry {
         playlist_id: Option<i64>,
         view: Entity<PlaylistTracksView>,
     },
+    History(Entity<HistoryView>),
 }
 
 impl NavEntry {
@@ -89,12 +94,14 @@ impl NavEntry {
             NavEntry::PlaylistTracks {
                 playlist_id: None, ..
             } => NavKey::AllTracks,
+            NavEntry::History(_) => NavKey::History,
         }
     }
 }
 
 #[derive(Clone, Copy)]
 struct OptionalTabs {
+    home: bool,
     liked: bool,
     playlists: bool,
     genres: bool,
@@ -104,6 +111,7 @@ impl OptionalTabs {
     fn read(cx: &App) -> Self {
         let store = cx.global::<SettingsStore>();
         Self {
+            home: store.home_enabled(),
             liked: store.liked_enabled(),
             playlists: store.playlists_enabled(),
             genres: store.genres_enabled(),
@@ -112,6 +120,7 @@ impl OptionalTabs {
 
     fn allow(self, key: &NavKey) -> bool {
         match key {
+            NavKey::Root(LibraryRootTab::Home) | NavKey::History => self.home,
             NavKey::Root(LibraryRootTab::Liked) => self.liked,
             NavKey::Root(LibraryRootTab::Playlists) | NavKey::Playlist(_) | NavKey::AllTracks => {
                 self.playlists
@@ -129,12 +138,18 @@ struct GenresRoot {
     _subs: [Subscription; 2],
 }
 
+struct HomeRoot {
+    view: Entity<HomeView>,
+    _subs: [Subscription; 3],
+}
+
 pub struct LibraryView {
     stack: Vec<NavEntry>,
     /// The search shared by the root tabs; pages keep their own.
     root_query: String,
     albums_view: Entity<AlbumsView>,
     artists_view: Entity<ArtistsView>,
+    home: Option<HomeRoot>,
     genres: Option<GenresRoot>,
     liked_view: Entity<LikedView>,
     playlists_view: Entity<PlaylistsView>,
@@ -192,6 +207,9 @@ impl LibraryView {
 
         let settings_observer = cx.observe_global::<SettingsStore>(|this, cx| {
             let tabs = OptionalTabs::read(cx);
+            if !tabs.home {
+                this.home = None;
+            }
             if !tabs.genres {
                 this.genres = None;
             }
@@ -211,6 +229,7 @@ impl LibraryView {
             root_query: String::new(),
             albums_view,
             artists_view,
+            home: None,
             genres: None,
             liked_view,
             playlists_view,
@@ -232,9 +251,9 @@ impl LibraryView {
         match self.stack.last()? {
             NavEntry::Root(LibraryRootTab::Albums) => Some(ViewMenuTab::Albums),
             NavEntry::Root(LibraryRootTab::Artists) => Some(ViewMenuTab::Artists),
-            NavEntry::Root(LibraryRootTab::Liked) | NavEntry::PlaylistTracks { .. } => {
-                Some(ViewMenuTab::Tracks)
-            }
+            NavEntry::Root(LibraryRootTab::Liked)
+            | NavEntry::PlaylistTracks { .. }
+            | NavEntry::History(_) => Some(ViewMenuTab::Tracks),
             NavEntry::GenreTracks { .. } => Some(ViewMenuTab::Genre),
             _ => None,
         }
@@ -263,6 +282,9 @@ impl LibraryView {
         if same_root {
             return;
         }
+        if tab == LibraryRootTab::Home {
+            self.ensure_home_view(cx);
+        }
         if tab == LibraryRootTab::Genres {
             self.ensure_genres_view(cx);
         }
@@ -285,6 +307,10 @@ impl LibraryView {
             self.root_query = query.trim().to_string();
         }
         match self.stack.last() {
+            Some(NavEntry::Root(LibraryRootTab::Home)) => {
+                self.albums_view.update(cx, |v, cx| v.set_filter(query, cx));
+                cx.notify();
+            }
             Some(NavEntry::Root(LibraryRootTab::Albums)) => {
                 self.albums_view.update(cx, |v, cx| v.set_filter(query, cx));
             }
@@ -313,6 +339,9 @@ impl LibraryView {
             Some(NavEntry::PlaylistTracks { view, .. }) => {
                 view.update(cx, |v, cx| v.set_filter(query, cx));
             }
+            Some(NavEntry::History(view)) => {
+                view.update(cx, |v, cx| v.set_filter(query, cx));
+            }
             None => {}
         }
     }
@@ -325,6 +354,7 @@ impl LibraryView {
                 view.read(cx).filter()
             }
             Some(NavEntry::PlaylistTracks { view, .. }) => view.read(cx).filter(),
+            Some(NavEntry::History(view)) => view.read(cx).filter(),
             None => "",
         };
         query.to_string()
@@ -366,6 +396,7 @@ impl LibraryView {
                     }
                 }
                 NavKey::AllTracks => self.show_all_tracks(window, cx),
+                NavKey::History => self.show_history(cx),
                 NavKey::Root(_) => {}
             }
         }
@@ -465,6 +496,32 @@ impl LibraryView {
         ]
     }
 
+    fn ensure_home_view(&mut self, cx: &mut Context<Self>) {
+        if self.home.is_some() {
+            return;
+        }
+        let view = cx.new(HomeView::new);
+        let subs = [
+            cx.subscribe(&view, |this, _, event: &AlbumSelectedEvent, cx| {
+                this.show_album_tracks(event.album.clone(), cx);
+            }),
+            cx.subscribe(&view, |this, _, _: &HistorySelectedEvent, cx| {
+                this.show_history(cx);
+            }),
+            cx.subscribe(&view, |_, _, _: &OpenLibrarySettings, cx| {
+                cx.emit(LibraryViewEvent::OpenLibrarySettings);
+            }),
+        ];
+        self.home = Some(HomeRoot { view, _subs: subs });
+    }
+
+    fn show_history(&mut self, cx: &mut Context<Self>) {
+        let view = cx.new(HistoryView::new);
+        self.stack.push(NavEntry::History(view));
+        cx.emit(LibraryViewEvent::StateChanged);
+        cx.notify();
+    }
+
     fn ensure_genres_view(&mut self, cx: &mut Context<Self>) {
         if self.genres.is_some() {
             return;
@@ -548,6 +605,14 @@ impl EventEmitter<LibraryViewEvent> for LibraryView {}
 impl Render for LibraryView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().relative().size_full().child(match self.stack.last() {
+            Some(NavEntry::Root(LibraryRootTab::Home)) => match &self.home {
+                Some(_) if !self.root_query.is_empty() => {
+                    v_flex().size_full().child(self.albums_view.clone())
+                }
+                Some(home) => v_flex().size_full().child(home.view.clone()),
+                None => v_flex().size_full(),
+            },
+            Some(NavEntry::History(view)) => v_flex().size_full().child(view.clone()),
             Some(NavEntry::Root(LibraryRootTab::Albums)) => {
                 v_flex().size_full().child(self.albums_view.clone())
             }

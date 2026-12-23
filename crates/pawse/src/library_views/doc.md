@@ -1,7 +1,7 @@
 # library_views
 
-The library screens: the root tabs (Albums, Artists, Genres, Liked, Playlists), the
-pages reached from them (album, artist, genre, playlist, All tracks), the view-options
+The library screens: the root tabs (Home, Albums, Artists, Genres, Liked, Playlists), the
+pages reached from them (album, artist, genre, playlist, All tracks, History), the view-options
 menu next to the header search, and the playlist import dialog. Views read
 `LibraryService` synchronously, follow `LibraryEventsBus`, `PlaybackStatus` (current
 row) and the engine bus (play/pause icon), and start playback through `crate::track_list`.
@@ -18,7 +18,7 @@ trigger (`main_view/doc.md`).
 - `albums_view.rs` — Albums tab, List or Grid; also `empty_library` /
   `no_music_message`, the empty state the tabs share, and `no_matches`, the "nothing
   found" state of every search here.
-- `albums_grid.rs` — album tile and strip of the Grid layout.
+- `albums_grid.rs` — album tile and strip of the Grid layout; Home reuses `album_tile`.
 - `artists_view.rs` — Artists tab, List or Grid, picture Photo or Covers.
 - `artists_grid.rs` — artist tile: photo, or a cover flow of the first three albums
   (`flow`, pure).
@@ -30,6 +30,8 @@ trigger (`main_view/doc.md`).
   keeps its own sort choice per browser and never touches the desktop's.
 - `view_menu.rs` — the view-options popover. `menu_surface`, `MenuColors`,
   `section_label`, `separator` are reused by `similar_tracks::menu`.
+- `home_view.rs` — Home tab: four one-row album shelves.
+- `history_view.rs` — History page: the listening history by day.
 - `genres_view.rs` — Genres tab.
 - `tracks_view.rs` + `album_info.rs` — album page and its header.
 - `grouped_tracks_view.rs` — artist page and genre page (`Scope`), tracks grouped by album.
@@ -52,14 +54,15 @@ trigger (`main_view/doc.md`).
   change. A tab click resets to `[Root(tab)]`, back pops one
   frame; jumps from now-playing, the footer and cover mode push frames too. On a page
   `current_tab()` is `None` and `MainView` keeps the previous tab lit.
-- Genres is optional (Settings, off by default): its view is built on first visit and
-  dropped when the setting goes off. Turning Liked / Playlists / Genres off removes
+- Home and Genres are optional (Settings, off by default): the view is built on first
+  visit and dropped when the setting goes off. Turning Home / Liked / Playlists / Genres
+  off (Home takes History with it) removes
   their frames; if `stack[0]` is no longer a root, the stack becomes `[Root(Albums)]`.
 - Each frame keeps what it was opened with (album id, artist id + grouping, the genre,
   playlist id or All tracks), so `nav_keys` describes the stack and `restore` rebuilds
   it in a new window (`main_view/doc.md`, "Last screen"). `restore` reopens pages by id:
   a frame whose album, artist or playlist is gone is skipped, the rest still open, and
-  the Liked / Playlists / Genres switches apply as above (`OptionalTabs::allow`, shared
+  the Home / Liked / Playlists / Genres switches apply as above (`OptionalTabs::allow`, shared
   with the settings observer). The genre page keeps the
   `GenreSummary` itself, since a genre has no lookup by key.
 - Root tabs reload on `CatalogChanged` (tag edits send it too); pages do not. Albums and
@@ -194,6 +197,29 @@ trigger (`main_view/doc.md`).
 - The tag-editor pencil is on album, artist and genre pages only, for local tracks; not
   on Liked, playlists or the queue (playback-ordering screens).
 
+## Home and History
+
+- `HomeView` reads its shelves (`shelf_albums`) on the background executor and again on
+  `HistoryChanged`, a like and `CatalogChanged`; the old shelves stay until then. Empty
+  shelves are dropped. A shelf is one strip of as many tiles as fit (`grid_metrics`), up
+  to `SHELF_LIMIT`; there is no "show all".
+- Most played covers the last 90 days. Forgotten favorites are albums with a liked track
+  or 5 counted listens that were neither played nor new in those 90 days.
+- The History button sits in the first shelf's header, whichever shelf that is, and
+  under the empty message.
+- Home has no list of its own to search: while the shared `root_query` is set, `LibraryView`
+  shows the Albums view with it.
+- `HistoryChanged` is sent by `scrobble_bridge` once a play is written, so a track shows
+  up when it ends or is skipped, not when it starts. The quit path sends nothing.
+- `HistoryView` lists the last `HISTORY_LIMIT` plays, newest first, in local days. "Today"
+  is recomputed in `render` when the date changes. A search keeps the order by time and
+  the day headers instead of the fuzzy score's. A play added above a scrolled list moves
+  the offset by the growth, so the rows in view stay put.
+- A click queues the page in page order with repeats dropped (`queue_order`, pure): from
+  the clicked row down each track keeps its first place, so what follows is what the page
+  shows; rows above give up the repeats. The filter is ignored, as on every track page.
+- Columns and unavailable tracks follow the same `Tracks` view menu as playlists.
+
 ## Liked, playlists, All tracks
 
 - Playback-ordering screens: no sort, drag reorder only with an empty filter (Liked →
@@ -242,7 +268,8 @@ trigger (`main_view/doc.md`).
 - One trigger with the same icon everywhere: "view options", not the current mode. It
   opens to the right, over the queue rather than over the list it changes. Which menu:
   `LibraryView::view_menu_tab` — Albums, Artists, Genre (genre page), Tracks (Liked, a
-  playlist, All tracks); none on album and artist pages or the Genres and Playlists lists.
+  playlist, All tracks, History); none on Home, album and artist pages or the Genres and
+  Playlists lists.
 - Controls write `SettingsStore` directly; the popover stays open and the views follow
   through their observers.
 - Clicking the active sort flips its direction; another sort starts in its default

@@ -586,6 +586,26 @@ fn features_group() -> SettingGroup {
         .title(tr().settings_features.clone())
         .item(
             SettingItem::new(
+                ui_resources::i18n::home_strings().home.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let enabled = cx.global::<SettingsStore>().home_enabled();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("home-enabled-toggle")
+                            .checked(enabled)
+                            .on_click(|new_val, _, cx| {
+                                if let Err(e) =
+                                    cx.global_mut::<SettingsStore>().set_home_enabled(*new_val)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(ui_resources::i18n::home_strings().home_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
                 tr().tab_genres.clone(),
                 SettingField::render(|_window, cx: &mut App| {
                     let enabled = cx.global::<SettingsStore>().genres_enabled();

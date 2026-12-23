@@ -21,6 +21,7 @@ use crate::localization::tr;
 use crate::settings_store::SettingsStore;
 use crate::theme_colors::Colors;
 use ui_components::tooltip::NativeTooltip;
+use ui_resources::i18n::home_strings;
 
 pub(super) const HEIGHT: f32 = 44.;
 pub(super) const TITLE_BAR_HEIGHT: f32 = 52.;
@@ -137,6 +138,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
     let settings = cx.global::<SettingsStore>();
     let liked_enabled = settings.liked_enabled();
     let playlists_enabled = settings.playlists_enabled();
+    let home_enabled = settings.home_enabled();
     let genres_enabled = settings.genres_enabled();
     let tools_enabled = settings.tools_enabled();
     let view_menu = state
@@ -153,7 +155,18 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
             d.child(back_button(foreground, muted, scale, cx))
         })
         .when(!has_back, |d| {
-            d.child(tab_icon_button(
+            d.when(home_enabled, |d| {
+                d.child(tab_icon_button(
+                    "tab_home",
+                    "icons/s1-home.svg",
+                    active_tab == Some(LibraryRootTab::Home),
+                    LibraryRootTab::Home,
+                    colors,
+                    scale,
+                    cx,
+                ))
+            })
+            .child(tab_icon_button(
                 "tab_albums",
                 "icons/s1-albums.svg",
                 active_tab == Some(LibraryRootTab::Albums),
@@ -395,6 +408,7 @@ fn tab_icon_button(
         .hover(move |s| s.bg(hover_bg))
         .tooltip(move |window, cx| {
             let label = match tab {
+                LibraryRootTab::Home => home_strings().home.clone(),
                 LibraryRootTab::Albums => tr().tab_albums.clone(),
                 LibraryRootTab::Artists => tr().tab_artists.clone(),
                 LibraryRootTab::Genres => tr().tab_genres.clone(),

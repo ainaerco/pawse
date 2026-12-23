@@ -117,6 +117,7 @@ pub enum LibraryEvent {
     PlaylistTracksChanged {
         playlist_id: i64,
     },
+    HistoryChanged,
     QueueChanged,
     PlaybackModeChanged,
     LyricsChanged {
@@ -918,6 +919,28 @@ impl LibraryService {
             track_ids: Arc::new(track_ids),
         });
         Ok(())
+    }
+
+    pub fn event_sender(&self) -> flume::Sender<LibraryEvent> {
+        self.event_tx.clone()
+    }
+
+    pub fn shelf_albums(
+        &self,
+        shelf: music_library::AlbumShelf,
+        limit: usize,
+    ) -> Vec<music_library::AlbumSummary> {
+        self.repo.shelf_albums(shelf, limit).unwrap_or_else(|e| {
+            log::error!("shelf_albums: {e}");
+            Vec::new()
+        })
+    }
+
+    pub fn play_history(&self, limit: usize) -> Vec<music_library::HistoryEntry> {
+        self.repo.play_history(limit).unwrap_or_else(|e| {
+            log::error!("play_history: {e}");
+            Vec::new()
+        })
     }
 
     pub fn lyrics_access(&self) -> LyricsAccess {

@@ -586,6 +586,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub folder_playlists: bool,
     #[serde(default)]
+    pub home_enabled: bool,
+    #[serde(default)]
     pub genres_enabled: bool,
     #[serde(default)]
     pub genres_sort: music_library::GenreSort,
@@ -764,6 +766,7 @@ impl Default for UserSettings {
             liked_enabled: true,
             playlists_enabled: true,
             folder_playlists: false,
+            home_enabled: false,
             genres_enabled: false,
             genres_sort: music_library::GenreSort::default(),
             genres_sort_desc: false,
@@ -1648,6 +1651,15 @@ impl SettingsStore {
 
     pub fn set_folder_playlists(&mut self, enabled: bool) -> anyhow::Result<()> {
         self.settings.folder_playlists = enabled;
+        self.save()
+    }
+
+    pub fn home_enabled(&self) -> bool {
+        self.settings.home_enabled
+    }
+
+    pub fn set_home_enabled(&mut self, enabled: bool) -> anyhow::Result<()> {
+        self.settings.home_enabled = enabled;
         self.save()
     }
 
@@ -2613,6 +2625,7 @@ mod tests {
             liked_enabled: true,
             playlists_enabled: true,
             folder_playlists: true,
+            home_enabled: true,
             genres_enabled: true,
             genres_sort: music_library::GenreSort::Year,
             genres_sort_desc: true,
@@ -2756,6 +2769,7 @@ mod tests {
             back.artists_grouping,
             music_library::ArtistGrouping::TrackArtist
         );
+        assert!(back.home_enabled);
         assert!(back.genres_enabled);
         assert_eq!(back.genres_sort, music_library::GenreSort::Year);
         assert!(back.genres_sort_desc);
@@ -2948,6 +2962,7 @@ mod tests {
         fs::write(&path, "{}").unwrap();
 
         let store = SettingsStore::load_from(path.clone());
+        assert!(!store.home_enabled());
         assert!(!store.genres_enabled());
         assert_eq!(
             store.genres_sort(),

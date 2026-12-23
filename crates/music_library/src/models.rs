@@ -416,6 +416,20 @@ pub struct RecentPlay {
     pub started_at: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumShelf {
+    RecentlyPlayed,
+    RecentlyAdded,
+    MostPlayed { since: u64 },
+    Forgotten { before: u64, min_listens: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub track: Track,
+    pub started_at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackListing {
     pub track_id: i64,

@@ -62,6 +62,7 @@ struct BridgeState {
     executor: BackgroundExecutor,
     handle: Option<ScrobbleHandle>,
     loves: flume::Sender<Love>,
+    events: flume::Sender<LibraryEvent>,
     active: bool,
     first_artist_only: bool,
     current: Option<Current>,
@@ -71,7 +72,9 @@ struct BridgeState {
 
 pub fn setup(cx: &mut App) {
     let (status_tx, status_rx) = flume::unbounded();
-    let repo = cx.global::<Services>().library.repo();
+    let library = &cx.global::<Services>().library;
+    let repo = library.repo();
+    let events = library.event_sender();
     import_legacy_queue(&repo);
     let store = Arc::new(LibraryScrobbleStore::new(repo));
     let targets = build_targets(cx);
@@ -85,6 +88,7 @@ pub fn setup(cx: &mut App) {
         executor: cx.background_executor().clone(),
         handle,
         loves,
+        events,
         active,
         first_artist_only,
         current: None,
@@ -481,8 +485,13 @@ fn commit_play(st: &mut BridgeState, now: Instant, commit: Commit) {
     let Some(handle) = st.handle.clone() else {
         return;
     };
+    let events = st.events.clone();
     st.executor
-        .spawn(async move { deliver(&handle, play) })
+        .spawn(async move {
+            if deliver(&handle, play).is_some() {
+                let _ = events.send(LibraryEvent::HistoryChanged);
+            }
+        })
         .detach();
 }
 
@@ -510,11 +519,11 @@ fn now_playing_of(current: &Current) -> NowPlaying {
     }
 }
 
-fn deliver(handle: &ScrobbleHandle, play: Play) {
+fn deliver(handle: &ScrobbleHandle, play: Play) -> Option<i64> {
     if play.qualified {
-        handle.scrobble(play);
+        handle.scrobble(play)
     } else {
-        handle.persist(play);
+        handle.persist(play)
     }
 }
 

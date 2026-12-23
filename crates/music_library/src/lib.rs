@@ -13,12 +13,12 @@ pub use adoption::normalize_tag;
 pub use error::{LibraryError, Result};
 pub use genres::normalize_genres;
 pub use models::{
-    Album, AlbumSearchEntry, AlbumSummary, Artist, ArtistGrouping, ArtistInfoRow, ArtistSummary,
-    ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistSummary, RecentPlay,
-    RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport, ScanLyrics, ScanTrack, ServerGain,
-    SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track, TrackAnalysis, TrackListing,
-    lyrics_source,
+    Album, AlbumSearchEntry, AlbumShelf, AlbumSummary, Artist, ArtistGrouping, ArtistInfoRow,
+    ArtistSummary, ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, HistoryEntry, LocalFolder, NewTrack, PlayStats, PlayTally, Playlist,
+    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
+    ScanLyrics, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics,
+    Track, TrackAnalysis, TrackListing, lyrics_source,
 };
 pub use repository::{LibraryRepository, ScanWrite};
 pub use sqlite::{SqliteLibrary, clean_album_title, compute_sort_name, sha256_hex};
@@ -5895,6 +5895,149 @@ mod tests {
         let recent = lib.recent_plays(2).unwrap();
         let times: Vec<u64> = recent.iter().map(|p| p.started_at).collect();
         assert_eq!(times, vec![30, 20]);
+    }
+
+    fn heard(lib: &SqliteLibrary, track: i64, at: u64, played_secs: u64) {
+        lib.record_play(
+            &models::NewPlay {
+                track_id: Some(track),
+                duration_secs: Some(180),
+                played_secs: Some(played_secs),
+                ..a_play_at(false, at)
+            },
+            &[],
+        )
+        .unwrap();
+    }
+
+    fn date_items(path: &PathBuf, at: i64) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute("UPDATE media_items SET created_at = ?1", [at])
+            .unwrap();
+    }
+
+    fn shelf(lib: &SqliteLibrary, shelf: models::AlbumShelf) -> Vec<String> {
+        lib.shelf_albums(shelf, 10)
+            .unwrap()
+            .into_iter()
+            .map(|album| album.title)
+            .collect()
+    }
+
+    #[test]
+    fn recently_played_lists_each_album_once_by_its_last_play() {
+        let (lib, _path) = create_test_db();
+        let a1 = seed_track(&lib, "a1", "A", "Abba");
+        let a2 = seed_track(&lib, "a2", "A", "Abba");
+        let b = seed_track(&lib, "b", "B", "Beatles");
+        seed_track(&lib, "c", "C", "Cream");
+        heard(&lib, a1, 100, 20);
+        heard(&lib, b, 200, 20);
+        heard(&lib, a2, 300, 20);
+        assert_eq!(shelf(&lib, models::AlbumShelf::RecentlyPlayed), ["A", "B"]);
+        let top = lib
+            .shelf_albums(models::AlbumShelf::RecentlyPlayed, 1)
+            .unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].artist_name, "Abba");
+    }
+
+    #[test]
+    fn recently_added_follows_the_newest_track_of_an_album() {
+        let (lib, path) = create_test_db();
+        seed_track(&lib, "a1", "A", "Abba");
+        seed_track(&lib, "b", "B", "Beatles");
+        date_items(&path, 100);
+        assert_eq!(shelf(&lib, models::AlbumShelf::RecentlyAdded), ["B", "A"]);
+        seed_track(&lib, "a2", "A", "Abba");
+        assert_eq!(shelf(&lib, models::AlbumShelf::RecentlyAdded), ["A", "B"]);
+    }
+
+    #[test]
+    fn most_played_counts_half_a_track_or_four_minutes_inside_the_window() {
+        let (lib, _path) = create_test_db();
+        let a = seed_track(&lib, "a", "A", "Abba");
+        let b = seed_track(&lib, "b", "B", "Beatles");
+        let c = seed_track(&lib, "c", "C", "Cream");
+        for at in [1_000, 1_001, 1_002] {
+            heard(&lib, a, at, 89);
+        }
+        for at in [10, 11, 1_003] {
+            heard(&lib, b, at, 90);
+        }
+        for at in [1_004, 1_005] {
+            lib.record_play(
+                &models::NewPlay {
+                    track_id: Some(c),
+                    duration_secs: Some(3_600),
+                    played_secs: Some(240),
+                    ..a_play_at(false, at)
+                },
+                &[],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            shelf(&lib, models::AlbumShelf::MostPlayed { since: 1_000 }),
+            ["C", "B"]
+        );
+        assert_eq!(
+            shelf(&lib, models::AlbumShelf::MostPlayed { since: 0 }),
+            ["B", "C"]
+        );
+    }
+
+    #[test]
+    fn forgotten_albums_were_loved_once_and_left_alone_since() {
+        let (lib, path) = create_test_db();
+        let liked = seed_track(&lib, "liked", "Liked", "Abba");
+        let often = seed_track(&lib, "often", "Often", "Beatles");
+        let recent = seed_track(&lib, "recent", "Recent", "Cream");
+        let rare = seed_track(&lib, "rare", "Rare", "Doors");
+        lib.set_liked(liked, true).unwrap();
+        lib.set_liked(recent, true).unwrap();
+        for at in 100..105 {
+            heard(&lib, often, at, 180);
+        }
+        for at in 200..204 {
+            heard(&lib, rare, at, 180);
+        }
+        heard(&lib, rare, 210, 20);
+        heard(&lib, recent, 5_000, 20);
+        let forgotten = models::AlbumShelf::Forgotten {
+            before: 1_000,
+            min_listens: 5,
+        };
+        assert!(shelf(&lib, forgotten).is_empty(), "everything is new here");
+        date_items(&path, 50);
+        assert_eq!(shelf(&lib, forgotten), ["Often", "Liked"]);
+    }
+
+    #[test]
+    fn history_keeps_repeats_and_skips_plays_without_a_track() {
+        let (lib, _path) = create_test_db();
+        let a = seed_track(&lib, "a", "A", "Abba");
+        let b = seed_track(&lib, "b", "B", "Beatles");
+        lib.set_liked(b, true).unwrap();
+        for (track, at) in [(a, 100), (b, 200), (a, 300)] {
+            heard(&lib, track, at, 20);
+        }
+        lib.record_play(&a_play_at(true, 400), &[]).unwrap();
+        let history = lib.play_history(10).unwrap();
+        let seen: Vec<(i64, u64)> = history
+            .iter()
+            .map(|entry| (entry.track.id, entry.started_at))
+            .collect();
+        assert_eq!(seen, [(a, 300), (b, 200), (a, 100)]);
+        assert!(history[1].track.liked);
+        assert!(history.iter().all(|entry| entry.track.available));
+        assert_eq!(lib.play_history(1).unwrap().len(), 1);
+
+        lib.clear().unwrap();
+        let history = lib.play_history(10).unwrap();
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().all(|entry| !entry.track.available));
+        assert_eq!(history[0].track.title, "a");
     }
 
     #[test]
