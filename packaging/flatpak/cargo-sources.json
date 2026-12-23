@@ -743,19 +743,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/audio_thread_priority/audio_thread_priority-0.35.1.crate",
-        "sha256": "7b1b4a0adbf971420cca66a75361a1190f34a6762d66361e5cde03dda35d1ed3",
-        "dest": "cargo/vendor/audio_thread_priority-0.35.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"7b1b4a0adbf971420cca66a75361a1190f34a6762d66361e5cde03dda35d1ed3\", \"files\": {}}",
-        "dest": "cargo/vendor/audio_thread_priority-0.35.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/autocfg/autocfg-1.5.2.crate",
         "sha256": "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c",
         "dest": "cargo/vendor/autocfg-1.5.2"
