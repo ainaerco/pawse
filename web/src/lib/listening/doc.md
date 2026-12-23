@@ -37,5 +37,7 @@ makes (`crates/pawse/src/library_views/doc.md`, "Home and History"), the endpoin
 - An album opened from Home goes back to Home, unless a tab was picked in between (the
   desktop panel keeps its tabs in view).
 - Home is always there; the desktop's `home_enabled` is not looked at.
+- The web app opens on the player, not on Home (owner's call): it is a remote first. Home is
+  where the phone's Library button leads; the desktop panel still starts on Queue.
 - Unavailable tracks are always listed: the desktop's "show unavailable" is a choice for
   its own track lists.
