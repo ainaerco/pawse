@@ -257,6 +257,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                                 Input::new(&parts.search_input)
                                     .with_size(Size::Medium)
                                     .focus_bordered(false)
+                                    .cleanable(true)
                                     .rounded_full()
                                     .bg(cover_backdrop::field_bg(title_bar, veil)),
                             )

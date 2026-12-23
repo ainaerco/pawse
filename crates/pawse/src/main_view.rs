@@ -184,7 +184,7 @@ impl MainView {
                     if let Some(tab) = view.current_tab() {
                         this.current_tab = tab;
                     }
-                    this.clear_search(window, cx);
+                    this.sync_search(window, cx);
                     cx.notify();
                 }
                 LibraryViewEvent::OpenLibrarySettings => {
@@ -768,11 +768,12 @@ impl MainView {
         });
     }
 
-    fn clear_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the query of what is now on screen, so going back or switching tabs
+    /// finds the search still in place.
+    fn sync_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.library_view.read(cx).search_query(cx);
         self.search_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        let library_view = self.library_view.clone();
-        library_view.update(cx, |v, cx| v.apply_search("", cx));
+            .update(cx, |s, cx| s.set_value(query, window, cx));
         self.focus_handle.focus(window, cx);
     }
 
@@ -854,13 +855,13 @@ impl MainView {
     }
 
     fn leave_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_search(window, cx);
+        self.focus_handle.focus(window, cx);
         self.set_cover_mode(false, cx);
     }
 
     fn toggle_cover_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_screens();
-        self.clear_search(window, cx);
+        self.focus_handle.focus(window, cx);
         self.set_cover_mode(!self.cover_mode, cx);
     }
 
