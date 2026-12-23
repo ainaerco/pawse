@@ -95,11 +95,11 @@ jobs:
           - label: linux-x86_64
             os: ubuntu-22.04
             formats: appimage,deb,pacman
-            update_info: gh-releases-zsync|popovpsk|pawse|latest|pawse_*_x86_64.AppImage.zsync
+            update_info: gh-releases-zsync|ainaerco|pawse|latest|pawse_*_x86_64.AppImage.zsync
           - label: linux-arm64
             os: ubuntu-22.04-arm
             formats: appimage,deb,pacman
-            update_info: gh-releases-zsync|popovpsk|pawse|latest|pawse_*_aarch64.AppImage.zsync
+            update_info: gh-releases-zsync|ainaerco|pawse|latest|pawse_*_aarch64.AppImage.zsync
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 

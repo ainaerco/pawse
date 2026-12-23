@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::version;
 
-const REPO: &str = "popovpsk/pawse";
+const REPO: &str = "ainaerco/pawse";
 const USER_AGENT: &str = "pawse-updater";
 
 #[derive(Deserialize)]
