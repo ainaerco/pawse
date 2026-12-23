@@ -11,6 +11,7 @@ pub struct SignalTap {
     played: AtomicU64,
     recorded_from: AtomicU64,
     flushed: AtomicU64,
+    dropped_at: AtomicU64,
     block_start: AtomicU64,
     block_heard_ns: AtomicU64,
     rate: AtomicU32,
@@ -20,12 +21,18 @@ pub struct SignalTap {
     epoch: Instant,
 }
 
-/// What [`SignalTap::read`] found: the sample rate, and how many frames of the window lie past
-/// the one being heard.
+/// What [`SignalTap::read`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
     pub rate: u32,
+    /// How many frames of the window lie past the one being heard.
     pub ahead: usize,
+    /// Where the window ends, in frames since the tap was made: how far two windows overlap.
+    pub end: u64,
+    /// Where the signal the window ends in began: at the last seek, new stream or activation.
+    /// A new value means that frames read before it, look-ahead included, are not followed by
+    /// the ones after it.
+    pub from: u64,
 }
 
 impl Default for SignalTap {
@@ -42,6 +49,7 @@ impl SignalTap {
             played: AtomicU64::new(0),
             recorded_from: AtomicU64::new(0),
             flushed: AtomicU64::new(0),
+            dropped_at: AtomicU64::new(0),
             block_start: AtomicU64::new(0),
             block_heard_ns: AtomicU64::new(0),
             rate: AtomicU32::new(0),
@@ -144,8 +152,9 @@ impl SignalTap {
 
     /// Forgets samples that were queued and will not be played.
     pub fn drop_queued(&self) {
-        self.written
-            .store(self.played.load(Ordering::Acquire), Ordering::Release);
+        let played = self.played.load(Ordering::Acquire);
+        self.dropped_at.store(played, Ordering::Relaxed);
+        self.written.store(played, Ordering::Release);
     }
 
     /// `queue` and `play` in one, for an output that sees samples only as it sends them.
@@ -177,12 +186,14 @@ impl SignalTap {
             return None;
         }
         let heard = heard.clamp(0, i128::from(played));
-        if heard <= i128::from(self.flushed.load(Ordering::Acquire)) {
+        let flushed = self.flushed.load(Ordering::Acquire);
+        if heard <= i128::from(flushed) {
             return None;
         }
+        let recorded_from = self.recorded_from.load(Ordering::Relaxed);
         let end = (heard + ahead as i128).min(i128::from(written));
         let oldest = (i128::from(written) - (CAPACITY as i128 - out.len() as i128).max(0))
-            .max(i128::from(self.recorded_from.load(Ordering::Relaxed)));
+            .max(i128::from(recorded_from));
         let first = end - out.len() as i128;
         for (i, slot) in out.iter_mut().enumerate() {
             let ix = first + i as i128;
@@ -195,6 +206,12 @@ impl SignalTap {
         Some(Heard {
             rate,
             ahead: (end - heard) as usize,
+            end: end as u64,
+            from: self
+                .dropped_at
+                .load(Ordering::Relaxed)
+                .max(recorded_from)
+                .max(flushed),
         })
     }
 }
@@ -210,8 +227,9 @@ mod tests {
         tap
     }
 
-    fn now(rate: u32) -> Heard {
-        Heard { rate, ahead: 0 }
+    /// The rate and the look-ahead.
+    fn timing(heard: Option<Heard>) -> Option<(u32, usize)> {
+        heard.map(|heard| (heard.rate, heard.ahead))
     }
 
     #[test]
@@ -273,6 +291,28 @@ mod tests {
     }
 
     #[test]
+    fn windows_say_where_they_end_and_where_their_signal_began() {
+        let tap = active_tap(1_000, 1);
+        let mut out = [0.0f32; 4];
+        tap.queue(&[1.0; 100]);
+        tap.play(49);
+        tap.play(1);
+        let heard = tap.read(&mut out, 1_000).unwrap();
+        assert_eq!((heard.end, heard.from), (100, 0));
+        tap.queue(&[2.0; 30]);
+        let heard = tap.read(&mut out, 1_000).unwrap();
+        assert_eq!((heard.end, heard.from), (130, 0));
+        tap.drop_queued();
+        tap.queue(&[3.0; 20]);
+        tap.play(10);
+        let heard = tap.read(&mut out, 1_000).unwrap();
+        assert_eq!((heard.end, heard.from), (70, 50));
+        tap.set_active(false);
+        tap.set_active(true);
+        assert_eq!(tap.read(&mut out, 0).unwrap().from, 70);
+    }
+
+    #[test]
     fn a_callback_racing_a_clear_leaves_no_offset() {
         let tap = active_tap(1_000, 1);
         tap.queue(&[1.0; 50]);
@@ -304,7 +344,7 @@ mod tests {
         tap.push(&samples);
         tap.push(&[0.0; 2]);
         let mut out = [0.0f32; 4];
-        assert_eq!(tap.read(&mut out, 0), Some(now(48_000)));
+        assert_eq!(timing(tap.read(&mut out, 0)), Some((48_000, 0)));
         assert_eq!(out, [8.5, 10.5, 12.5, 14.5]);
     }
 
@@ -350,7 +390,7 @@ mod tests {
         tap.set_latency(Duration::ZERO);
         tap.push(&[2.0; 10]);
         tap.push(&[3.0; 1]);
-        assert_eq!(tap.read(&mut out, 0), Some(now(1_000)));
+        assert_eq!(timing(tap.read(&mut out, 0)), Some((1_000, 0)));
         assert_eq!(out, [2.0; 4]);
     }
 

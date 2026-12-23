@@ -242,7 +242,9 @@ by: always on Linux, the setting on macOS, never on Windows.
   one (`Heard::ahead` says which), so the picture follows the sound, not the callback. The
   ring's 128 ms cover the half window (at most 93 ms at 44.1 kHz and up) the spectrum asks
   for. More than 60 ms past the last played frame means nothing is playing and `read`
-  returns `None`, whatever is queued. The tap holds the longest latency (AirPlay's 2 s) plus a window.
+  returns `None`, whatever is queued. `Heard::end` is the window's place in the stream and
+  `Heard::from` where the stream was last broken (`drop_queued`, `flush`, activation), so a
+  reader that hears every sample once (the spectrum's beat) knows what is new. The tap holds the longest latency (AirPlay's 2 s) plus a window.
 - `flush` marks everything written so far as never heard (`read` returns `None` until the
   frames after it are). Only AirPlay calls it, where a seek or pause drops the receiver's
   buffer; a local `clear` keeps what the device already holds, so it does not flush.

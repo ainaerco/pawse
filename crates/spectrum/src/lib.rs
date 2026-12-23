@@ -1,3 +1,7 @@
+mod beat;
+
+pub use beat::{Beat, Heard};
+
 use std::sync::Arc;
 
 use realfft::num_complex::Complex;
@@ -277,6 +281,11 @@ impl Analyzer {
     pub fn signal_tail_mut(&mut self, sample_rate: u32) -> &mut [f32] {
         let len = window_len(sample_rate);
         &mut self.signal[MAX_WINDOW - len..]
+    }
+
+    /// What was last written through `signal_tail_mut`.
+    pub fn signal_tail(&self, sample_rate: u32) -> &[f32] {
+        &self.signal[MAX_WINDOW - window_len(sample_rate)..]
     }
 
     pub fn set_points(&mut self, count: usize) {

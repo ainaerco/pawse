@@ -642,6 +642,8 @@ pub struct UserSettings {
     pub spectrum_peak_caps: bool,
     #[serde(default)]
     pub spectrum_edge_colors: bool,
+    #[serde(default)]
+    pub spectrum_beat_response: bool,
     #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
@@ -805,6 +807,7 @@ impl Default for UserSettings {
             spectrum_shade_by_level: false,
             spectrum_peak_caps: true,
             spectrum_edge_colors: false,
+            spectrum_beat_response: false,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -1910,6 +1913,15 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn spectrum_beat_response(&self) -> bool {
+        self.settings.spectrum_beat_response
+    }
+
+    pub fn set_spectrum_beat_response(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_beat_response = on;
+        self.save()
+    }
+
     pub fn spectrum_frame_rate(&self) -> SpectrumFrameRate {
         self.settings.spectrum_frame_rate
     }
@@ -2527,6 +2539,21 @@ mod tests {
     }
 
     #[test]
+    fn the_beat_response_is_off_until_switched_on_and_survives_a_restart() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{ "spectrum_visible": true }"#).unwrap();
+        let mut store = SettingsStore::load_from(path.clone());
+        assert!(store.spectrum_visible() && !store.spectrum_beat_response());
+        for on in [true, false] {
+            store.set_spectrum_beat_response(on).unwrap();
+            let saved = SettingsStore::load_from(path.clone());
+            assert_eq!(saved.spectrum_beat_response(), on);
+            assert!(saved.spectrum_visible());
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn a_value_that_does_not_read_costs_only_its_own_key() {
         let path = tmp_settings_path();
         fs::write(
@@ -2749,6 +2776,7 @@ mod tests {
             spectrum_shade_by_level: true,
             spectrum_peak_caps: false,
             spectrum_edge_colors: true,
+            spectrum_beat_response: true,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,

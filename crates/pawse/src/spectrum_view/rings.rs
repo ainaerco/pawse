@@ -506,9 +506,9 @@ fn rays(frame: &Frame, origin: Point<Pixels>, area: Area, window: &mut Window) {
 /// A colour taken from the cover's edge, as a bar shows it at `level`.
 fn edge_color(frame: &Frame, light: ramp::Light, level: f32) -> Hsla {
     if frame.coloring.is_shaded() {
-        ramp::exposed(light, level)
+        ramp::exposed(light, level, frame.gain())
     } else {
-        ramp::shown(light)
+        ramp::shown(light, frame.gain())
     }
 }
 

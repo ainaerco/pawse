@@ -1006,6 +1006,7 @@ impl CoverModeView {
             }
         }
         self.queue_index = index;
+        self.spectrum.update(cx, |s, _| s.set_track(Some(track_id)));
         let thumb = self
             .large_cover
             .as_ref()

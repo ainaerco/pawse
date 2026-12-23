@@ -7,8 +7,10 @@ mod timing;
 
 use std::io::Write;
 
-use spectrum::{Analyzer, SILENCE_DB, Settings, window_len};
-use timing::{Sound, bass_pair, hats, kick, metronome, play, tone_start};
+use spectrum::{Analyzer, Beat, Heard, SILENCE_DB, Settings, window_len};
+use timing::{
+    Sound, bass_pair, feel, frames, hats, held_bass, kick, kicks, metronome, play, tone_start,
+};
 
 const RATE: u32 = 44_100;
 const FPS: f32 = 240.0;
@@ -62,6 +64,22 @@ fn main() -> std::io::Result<()> {
             println!("  {name:<11} dip between the notes {dip:>5.1} dB");
         }
     }
+    println!("\nBeat response, {FPS} fps");
+    for (reading, ahead) in [("nothing queued ahead", 0.0), ("as in the app", centered)] {
+        println!("  {reading}");
+        for sound in [kick(RATE), kicks(RATE, 0.2), held_bass(RATE), hats(RATE)] {
+            let starts = starts(&sound, ahead);
+            let first = starts.first().map_or("no pulse".to_string(), |at| {
+                format!("the first {:>3.0} ms after it", (at - sound.hits[0]) * 1e3)
+            });
+            println!(
+                "    {:<11} {:>2} hits, {:>2} pulses, {first}",
+                sound.name,
+                sound.hits.len(),
+                starts.len()
+            );
+        }
+    }
     if let Some(path) = std::env::args().nth(1) {
         let [_, (_, low, high), _] = NOTES;
         let sounds = [
@@ -75,6 +93,20 @@ fn main() -> std::io::Result<()> {
         println!("\nwrote {path}");
     }
     Ok(())
+}
+
+/// The frames in which a pulse becomes visible.
+fn starts(sound: &Sound, ahead: f64) -> Vec<f64> {
+    let (mut starts, mut last, mut rising) = (Vec::new(), 0.0, false);
+    feel(sound, &frames(sound, f64::from(FPS)), ahead, |now, beat| {
+        let pulse = beat.pulse();
+        if pulse > last && !rising {
+            starts.push(now);
+        }
+        rising = pulse > last;
+        last = pulse;
+    });
+    starts
 }
 
 fn write_wav(path: &str, sounds: &[Sound]) -> std::io::Result<()> {

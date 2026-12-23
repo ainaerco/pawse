@@ -25,7 +25,8 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 - `ramp.rs` — `Ramp`: the five-colour scale of the bars and rings.
 - `settings.rs` — `settings_group`: Style (a dropdown grouped into curves, bars and rings: nine
   names do not fit a button row), Colour by frequency, Colours from the cover's edge, Exposure
-  by level, Peak caps, Tilt, Smoothing, Frame rate; Appearance shows it right under Cover view.
+  by level, Peak caps, Beat response, Tilt, Smoothing, Frame rate; Appearance shows it right
+  under Cover view.
 
 ## Frame loop
 
@@ -72,6 +73,27 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   frame after a resize the analyzer still has the old count, and `sampled` picks the nearest
   point.
 - Zone readouts are re-formatted at most every 125 ms, and only for the analyzer style.
+
+## Beat response
+
+- `spectrum_beat_response` (off by default): kick and bass hits brighten the picture for a
+  moment. `tick` gives the window it just read to `spectrum::Beat` (`spectrum/src/doc.md`,
+  "Beat") and `Frame::pulse` carries the result, 0 to 1. Off, nothing listens, and a pulse
+  of 0 draws exactly as before.
+- It changes colours only, never levels, peaks, heights or readouts. Curves fill denser
+  (`PULSE_FILL`), the line stays. Bars and rings get half a stop more light (`PULSE_STOPS`,
+  `Ramp::gain`), on a light background half a stop less: always away from the background,
+  so they stand out more on every theme and with every colouring. An exposed
+  colour gets no more than its brightest channel has room for, so it keeps its hue and does not
+  turn pale; a peak at full level is already as bright as it gets. Caps, grid and text stay.
+- The analyzer style measures, so it does not answer (`shows_beats`) and the switch is
+  disabled with it.
+- No pulse at all with reduced motion: `App::reduce_motion` or the system's setting, read
+  again every `MOTION_REFRESH`.
+- It adds no timer and no frames while music plays. After a pause the loop also waits for the
+  pulse to fade before it settles. A new track, tap or `set_wanted(false)` resets it.
+- Where the output's latency is not known (see `audio_output/src/doc.md`) the pulse leads the
+  sound by it, like the picture. No offset hides that.
 
 ## Painting
 

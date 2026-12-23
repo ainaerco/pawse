@@ -13,6 +13,10 @@ use crate::cover_skin::color::{oklch, to_hsla, to_oklch};
 use crate::settings_store::SpectrumStyle;
 
 const COVER_STROKE: f32 = 1.6;
+/// The opacities of dark and of light ink on the cover: the fill at its top and bottom, and the
+/// line.
+const COVER_DARK: ((f32, f32), f32) = ((0.2, 0.04), 0.72);
+const COVER_LIGHT: ((f32, f32), f32) = ((0.26, 0.06), 0.85);
 const COVER_LIGHT_LUMA: f32 = 0.5;
 const COVER_INK_GAP: f32 = 0.3;
 const COVER_INK_DARK_MAX_L: f32 = 0.4;
@@ -20,6 +24,8 @@ const COVER_INK_LIGHT_MIN_L: f32 = 0.72;
 const FLATNESS: f32 = 0.1;
 const MAX_STEPS: usize = 16;
 const MITER_LIMIT: f32 = 2.;
+/// How much denser a curve's fill gets while a beat pulses, as a share of its opacity.
+const PULSE_FILL: f32 = 0.5;
 pub(super) const OVERLAP: f32 = 1.;
 const COVER_RANGE: (f32, f32) = (-20., -76.);
 const SILHOUETTE_RANGE: (f32, f32) = (-22., -74.);
@@ -95,6 +101,8 @@ pub struct Frame<'a> {
     pub edge: Option<&'a Edge>,
     pub palette: Palette,
     pub cover_luma: f32,
+    /// The beat's pulse, 0 to 1. It changes colours only, never what the levels show.
+    pub pulse: f32,
     pub hovered: bool,
     pub readout: Option<(usize, &'a SharedString)>,
     pub zone_text: &'a [SharedString],
@@ -119,12 +127,18 @@ impl Frame<'_> {
     /// The colour of column `i` of `count` at the height `level`.
     pub(super) fn ramp_color(&self, i: usize, count: usize, level: f32) -> Hsla {
         let along = i as f32 / count.saturating_sub(1).max(1) as f32;
+        let (ramp, gain) = (&self.palette.ramp, self.gain());
         match self.coloring {
-            Coloring::Level => self.palette.ramp.at(level),
-            Coloring::Frequency => self.palette.ramp.at(along),
-            Coloring::ShadedLevel => self.palette.ramp.shaded(level, level),
-            Coloring::ShadedFrequency => self.palette.ramp.shaded(along, level),
+            Coloring::Level => ramp.at(level, gain),
+            Coloring::Frequency => ramp.at(along, gain),
+            Coloring::ShadedLevel => ramp.shaded(level, level, gain),
+            Coloring::ShadedFrequency => ramp.shaded(along, level, gain),
         }
+    }
+
+    /// The pulse as `ramp` applies it to the colours of bars and rings.
+    pub(super) fn gain(&self) -> f32 {
+        self.palette.ramp.gain(self.pulse)
     }
 }
 
@@ -246,6 +260,17 @@ pub fn draws_peaks(style: SpectrumStyle, caps: bool) -> bool {
         }
         SpectrumStyle::Cover | SpectrumStyle::Silhouette | SpectrumStyle::Mirror => false,
     }
+}
+
+/// Whether the style answers the beat. The analyzer is there to measure.
+pub fn shows_beats(style: SpectrumStyle) -> bool {
+    style != SpectrumStyle::Analyzer
+}
+
+/// The opacity of a curve's fill at its top and bottom, denser while a beat pulses.
+fn pulsed((top, bottom): (f32, f32), pulse: f32) -> (f32, f32) {
+    let density = 1. + PULSE_FILL * pulse;
+    (top * density, bottom * density)
 }
 
 pub fn hover_index(
@@ -423,18 +448,14 @@ fn cover(
 ) {
     let dark = frame.cover_luma > COVER_LIGHT_LUMA;
     let ink = if dark { gpui::black() } else { gpui::white() };
-    let (fill_top, fill_bottom, stroke) = if dark {
-        (0.2, 0.04, 0.72)
-    } else {
-        (0.26, 0.06, 0.85)
-    };
+    let (fill, stroke) = if dark { COVER_DARK } else { COVER_LIGHT };
     curve(
         frame,
         origin,
         plot,
         frame.analyzer.levels(),
         cover_ink(frame.palette.accent, frame.cover_luma),
-        Some((fill_top, fill_bottom)),
+        Some(pulsed(fill, frame.pulse)),
         Some((COVER_STROKE, stroke)),
         window,
     );
@@ -479,7 +500,7 @@ fn silhouette(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
         plot,
         frame.analyzer.levels(),
         palette.accent,
-        Some((0.32, 0.03)),
+        Some(pulsed((0.32, 0.03), frame.pulse)),
         Some((1.6, 1.)),
         window,
     );
@@ -558,7 +579,7 @@ fn zones(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window, 
         plot,
         frame.analyzer.levels(),
         palette.accent,
-        Some((0.3, 0.02)),
+        Some(pulsed((0.3, 0.02), frame.pulse)),
         Some((1.5, 1.)),
         window,
     );
@@ -1386,6 +1407,37 @@ mod tests {
         let light = to_oklch(light);
         assert!(light.l >= COVER_INK_LIGHT_MIN_L - 0.01, "{light:?}");
         assert!((light.h - 30.).abs() < 2., "{light:?}");
+    }
+
+    /// The line stays apart from its own fill at the height of a beat.
+    #[test]
+    fn a_pulse_keeps_the_cover_curve_readable_on_light_and_dark_artwork() {
+        let over = |ink: Hsla, alpha: f32, under: f32| {
+            let ink = gpui::Rgba::from(ink);
+            let mix = |channel: f32| channel * alpha + under * (1. - alpha);
+            oklch(mix(ink.r), mix(ink.g), mix(ink.b)).l
+        };
+        let accent = to_hsla(
+            Oklch {
+                l: 0.7,
+                c: 0.12,
+                h: 265.,
+            },
+            1.,
+        );
+        for (luma, fill, stroke) in [
+            (0., COVER_LIGHT.0, COVER_LIGHT.1),
+            (0.3, COVER_LIGHT.0, COVER_LIGHT.1),
+            (0.7, COVER_DARK.0, COVER_DARK.1),
+            (1., COVER_DARK.0, COVER_DARK.1),
+        ] {
+            let ink = cover_ink(accent, luma);
+            let line = over(ink, stroke, luma);
+            let rest = over(ink, pulsed(fill, 0.).0, luma);
+            let lit = over(ink, pulsed(fill, 1.).0, luma);
+            assert!((line - lit).abs() > 0.12, "{luma}: {line} on {lit}");
+            assert!((lit - rest).abs() > 0.01, "{luma}: {rest} to {lit}");
+        }
     }
 
     #[test]

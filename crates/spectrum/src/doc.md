@@ -2,7 +2,8 @@
 
 The analysis half of the spectrum display: a window of mono samples in, smoothed and
 tilted levels at log-spaced points between 20 Hz and 20 kHz out, plus a held peak per point
-and a level per frequency zone. Pure Rust (`realfft`), no GPUI, no audio I/O: the caller
+and a level per frequency zone. Next to it `Beat`, a pulse on kick and bass hits from the same
+samples. Pure Rust (`realfft`), no GPUI, no audio I/O: the caller
 fills `Analyzer::signal_mut` and calls `update` once per frame.
 
 Not here: where the samples come from (`audio_output::SignalTap`, `audio_output/src/doc.md`),
@@ -12,13 +13,15 @@ drawing, styles and the frame loop (`pawse/src/spectrum_view/doc.md`).
 
 - `lib.rs` — `Analyzer`, `Settings`, `ZONES`, `window_len`, the axis (`position`,
   `frequency`, `zone_of`).
+- `beat.rs` — `Beat`: the hit detector and the pulse, with their tests; `Heard`, the window
+  as the tap returned it.
 - `tests.rs` — calibration, tilt, release and peak hold, Nyquist, resampling on a new point
   count, and how generated sounds come out over time.
 - `timing.rs` — test only: generated sounds with known hit times (metronome, hi-hats, kick,
   tone start, bass notes), `play` to run them through an `Analyzer` frame by frame, and the
-  delay, gap and dip measurements. `play`'s `ahead` is how far the queue reaches past
+  delay, gap and dip measurements; `feel` runs them through a `Beat` at given frame times. `play`'s `ahead` is how far the queue reaches past
   the moment being heard.
-- `examples/timing.rs` — prints those measurements and writes the sounds to a WAV file:
+- `examples/timing.rs` — prints those measurements and the beat's delays, and writes the sounds to a WAV file:
   `cargo run --release -p spectrum --example timing -- target/spectrum-timing.wav`.
 
 ## Spec
@@ -59,6 +62,35 @@ drawing, styles and the frame loop (`pawse/src/spectrum_view/doc.md`).
 - Mono analysis of (L+R)/2 (the tap mixes it down); no per-channel or mid/side view.
 - Zones: Sub < 60 < Bass < 250 < Low mid < 500 < Mid < 2k < High mid < 6k < Air. Their names
   are English technical labels in every language, like Hz and dB.
+
+## Beat (`beat.rs`)
+
+- It reacts to hits, it follows no tempo. A hit is a sudden rise between 40 and 150 Hz, not
+  loudness: a band-pass over the raw samples, its level over 25 ms every 5 ms, compared with
+  the highest level 25–75 ms earlier. It does not use the zone or point levels, which are
+  smoothed, tilted and as slow as the longest window.
+- A rise counts above an absolute floor, against the level before it, and against the largest
+  rise, the highest level and the average rise of the last 1.5 s. So a held note, a slow
+  swell, two beating notes and silence do not pulse, and a quiet track pulses like a loud
+  one. Loud steady noise still pulses now and then; a kick much quieter than a held bass
+  note does not.
+- The samples are heard one by one by their position in the stream (`Heard::end`), so a hit
+  is found once, at the same place, whatever the frames were. A frame so late that samples
+  were missed (more than about 170 ms) starts the filter over, without hits for 100 ms.
+- `Heard::from` changes at a seek, a new stream or a flush, and that resets everything but
+  the time since the last pulse. The first 100 ms after it bring no hits unless they begin
+  quiet: joining a bass note in the middle is not a hit. A track that starts on a kick in
+  its first 25 ms therefore does not pulse on that one.
+- With look-ahead a hit is found before it is heard and waits for its moment. Without, the
+  pulse starts about 10 ms late, up to 30 ms over other bass, plus the frame, at the age it should have by then, and its
+  strength still grows for 40 ms.
+- The pulse is a function of the hit's age, which runs on the measured `dt`: up in 20 ms, a
+  tenth left 250 ms later. Its height is the hit's rise against the largest recent one.
+- `MIN_GAP_SECONDS` (350 ms) is a safety limit: at most three flashes a second (WCAG 2.3.1).
+  It is measured between the frames that show the pulses and survives `reset`. A hit less
+  than 30 ms too early waits for the gap, any other is skipped, so above about 171 BPM some
+  kicks get no pulse.
+- `is_settled` once the pulse is gone; `update(None, dt)` only lets it fade.
 
 ## Decisions
 

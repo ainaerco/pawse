@@ -1,4 +1,4 @@
-use super::{Analyzer, SILENCE_DB, Settings, window_len};
+use super::{Analyzer, Beat, Heard, SILENCE_DB, Settings, window_len};
 
 const TAU: f64 = 2.0 * std::f64::consts::PI;
 const AMPLITUDE: f64 = 0.25;
@@ -86,8 +86,21 @@ pub fn hats(rate: u32) -> Sound {
 
 /// A kick drum: a 55 Hz body, two a second.
 pub fn kick(rate: u32) -> Sound {
-    let mut sound = Sound::new("kick", rate, 5.0, every(0.5, 8));
+    kicks(rate, 0.5)
+}
+
+/// The same kick drum every `period` seconds.
+pub fn kicks(rate: u32, period: f64) -> Sound {
+    let count = (4.0 / period).round() as usize;
+    let mut sound = Sound::new("kick", rate, 5.0, every(period, count));
     sound.add(|t| (TAU * 55.0 * t).sin() * (-t / 0.09).exp());
+    sound
+}
+
+/// A bass note that starts and stays.
+pub fn held_bass(rate: u32) -> Sound {
+    let mut sound = Sound::new("held bass", rate, 5.0, vec![0.5]);
+    sound.add(|t| (TAU * 49.0 * t).sin());
     sound
 }
 
@@ -126,6 +139,40 @@ pub fn play(sound: &Sound, settings: Settings, points: usize, fps: f32, ahead: f
         frequencies: analyzer.frequencies().to_vec(),
         levels,
     }
+}
+
+/// Plays `sound` through a `Beat` with a frame at each of the times in `frames`, in seconds,
+/// and shows it to `seen` after every one. `ahead` is as for `play`.
+pub fn feel(sound: &Sound, frames: &[f64], ahead: f64, mut seen: impl FnMut(f64, &Beat)) {
+    let mut beat = Beat::default();
+    let rate = f64::from(sound.rate);
+    let mut window = vec![0.0; window_len(sound.rate)];
+    let mut last = 0.0;
+    for &now in frames {
+        let heard = (now * rate).round() as usize;
+        let end = (heard + (ahead * rate).round() as usize).min(sound.samples.len());
+        for (back, slot) in window.iter_mut().rev().enumerate() {
+            *slot = end.checked_sub(back + 1).map_or(0.0, |n| sound.samples[n]);
+        }
+        let heard = Heard {
+            samples: &window,
+            rate: sound.rate,
+            ahead: end.saturating_sub(heard),
+            end: end as u64,
+            from: 0,
+        };
+        beat.update(Some(heard), (now - last) as f32);
+        last = now;
+        seen(now, &beat);
+    }
+}
+
+/// Frame times for the length of `sound`.
+pub fn frames(sound: &Sound, fps: f64) -> Vec<f64> {
+    let seconds = sound.samples.len() as f64 / f64::from(sound.rate);
+    (0..(seconds * fps) as usize)
+        .map(|frame| frame as f64 / fps)
+        .collect()
 }
 
 pub struct Played {

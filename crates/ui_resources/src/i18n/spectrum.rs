@@ -27,6 +27,8 @@ pub struct SpectrumStrings {
     pub edge_colors_desc: SharedString,
     pub peak_caps: SharedString,
     pub peak_caps_desc: SharedString,
+    pub beat_response: SharedString,
+    pub beat_response_desc: SharedString,
     pub tilt: SharedString,
     pub tilt_desc: SharedString,
     pub tilt_off: SharedString,
@@ -101,6 +103,10 @@ static EN: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Marks above the bars that hold the highest level for a moment, then fall. For Bars, LED, Rays and Circle.",
     ),
+    beat_response: SharedString::new_static("Beat response"),
+    beat_response_desc: SharedString::new_static(
+        "Kicks and bass hits give a gentle pulse of light. For every style except Analyzer. Stays off while the system is set to reduce motion.",
+    ),
     tilt: SharedString::new_static("Tilt"),
     tilt_desc: SharedString::new_static(
         "Lifts the highs around 1 kHz by this many dB per octave, so a balanced mix looks level. Mixing analyzers use 4.5; Off shows the spectrum as it is.",
@@ -152,6 +158,10 @@ static RU: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Метки над столбиками, которые ненадолго удерживают максимум и затем падают. Для стилей «Столбики», LED, «Лучи» и «Круг».",
     ),
+    beat_response: SharedString::new_static("Отклик на удары"),
+    beat_response_desc: SharedString::new_static(
+        "Удары бочки и баса дают мягкую вспышку света. Для всех стилей, кроме «Анализатора». Не работает, если в системе включено уменьшение движения.",
+    ),
     tilt: SharedString::new_static("Наклон"),
     tilt_desc: SharedString::new_static(
         "Поднимает верха вокруг 1 кГц на столько дБ на октаву, чтобы сбалансированный микс выглядел ровным. В анализаторах для сведения ставят 4.5; «Выкл» показывает спектр как есть.",
@@ -202,6 +212,10 @@ static UK: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Позначки піків"),
     peak_caps_desc: SharedString::new_static(
         "Позначки над стовпчиками, що ненадовго утримують максимум, а потім падають. Для стилів «Стовпчики», LED, «Промені» та «Коло».",
+    ),
+    beat_response: SharedString::new_static("Відгук на удари"),
+    beat_response_desc: SharedString::new_static(
+        "Удари бочки й баса дають м'який спалах світла. Для всіх стилів, крім «Аналізатора». Не працює, якщо в системі ввімкнено зменшення руху.",
     ),
     tilt: SharedString::new_static("Нахил"),
     tilt_desc: SharedString::new_static(
@@ -256,6 +270,10 @@ static DE: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Marken über den Balken, die den höchsten Pegel kurz halten und dann fallen. Für Balken, LED, Strahlen und Kreis.",
     ),
+    beat_response: SharedString::new_static("Reaktion auf Schläge"),
+    beat_response_desc: SharedString::new_static(
+        "Kick- und Bassschläge lassen das Bild sanft aufleuchten. Für alle Stile außer Analysator. Bleibt aus, solange im System Bewegungen reduziert werden.",
+    ),
     tilt: SharedString::new_static("Neigung"),
     tilt_desc: SharedString::new_static(
         "Hebt die Höhen um 1 kHz um so viele dB pro Oktave an, dass ein ausgewogener Mix gerade aussieht. Analysatoren fürs Mischen nutzen 4.5; „Aus“ zeigt das Spektrum unverändert.",
@@ -308,6 +326,10 @@ static FR: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Repères de crête"),
     peak_caps_desc: SharedString::new_static(
         "Repères au-dessus des barres qui retiennent un instant le niveau maximal, puis retombent. Pour Barres, LED, Rayons et Cercle.",
+    ),
+    beat_response: SharedString::new_static("Réaction aux battements"),
+    beat_response_desc: SharedString::new_static(
+        "Les coups de grosse caisse et de basse donnent une douce pulsation de lumière. Pour tous les styles sauf Analyseur. Reste inactive tant que le système réduit les animations.",
     ),
     tilt: SharedString::new_static("Inclinaison"),
     tilt_desc: SharedString::new_static(
@@ -362,6 +384,10 @@ static ES: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Marcas sobre las barras que retienen un momento el nivel máximo y luego caen. Para Barras, LED, Rayos y Círculo.",
     ),
+    beat_response: SharedString::new_static("Respuesta al ritmo"),
+    beat_response_desc: SharedString::new_static(
+        "Los golpes de bombo y de bajo dan un suave pulso de luz. Para todos los estilos salvo Analizador. No actúa mientras el sistema tenga activada la reducción de movimiento.",
+    ),
     tilt: SharedString::new_static("Inclinación"),
     tilt_desc: SharedString::new_static(
         "Realza los agudos alrededor de 1 kHz tantos dB por octava para que una mezcla equilibrada se vea plana. Los analizadores de mezcla usan 4.5; «No» muestra el espectro tal cual.",
@@ -414,6 +440,10 @@ static PT: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Marcas de pico"),
     peak_caps_desc: SharedString::new_static(
         "Marcas acima das barras que seguram o nível máximo por um instante e depois caem. Para Barras, LED, Raios e Círculo.",
+    ),
+    beat_response: SharedString::new_static("Resposta à batida"),
+    beat_response_desc: SharedString::new_static(
+        "Batidas de bumbo e de baixo dão um pulso suave de luz. Para todos os estilos, exceto Analisador. Fica desativada enquanto o sistema estiver configurado para reduzir movimento.",
     ),
     tilt: SharedString::new_static("Inclinação"),
     tilt_desc: SharedString::new_static(
@@ -468,6 +498,10 @@ static IT: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Segni sopra le barre che trattengono per un attimo il livello massimo e poi scendono. Per Barre, LED, Raggi e Cerchio.",
     ),
+    beat_response: SharedString::new_static("Risposta ai colpi"),
+    beat_response_desc: SharedString::new_static(
+        "I colpi di cassa e di basso danno un leggero impulso di luce. Per tutti gli stili tranne Analizzatore. Resta spenta finché il sistema riduce il movimento.",
+    ),
     tilt: SharedString::new_static("Inclinazione"),
     tilt_desc: SharedString::new_static(
         "Alza gli acuti intorno a 1 kHz di tanti dB per ottava, così un mix equilibrato appare piatto. Gli analizzatori da mixaggio usano 4.5; «No» mostra lo spettro così com'è.",
@@ -520,6 +554,10 @@ static NL: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Piekmarkeringen"),
     peak_caps_desc: SharedString::new_static(
         "Markeringen boven de balken die het hoogste niveau even vasthouden en dan zakken. Voor Balken, LED, Stralen en Cirkel.",
+    ),
+    beat_response: SharedString::new_static("Reactie op de beat"),
+    beat_response_desc: SharedString::new_static(
+        "Slagen van de kick en de bas geven een zachte lichtpuls. Voor alle stijlen behalve Analyse. Blijft uit zolang het systeem beweging vermindert.",
     ),
     tilt: SharedString::new_static("Helling"),
     tilt_desc: SharedString::new_static(
@@ -574,6 +612,10 @@ static SV: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Markeringar ovanför staplarna som håller kvar den högsta nivån ett ögonblick och sedan faller. För Staplar, LED, Strålar och Cirkel.",
     ),
+    beat_response: SharedString::new_static("Taktrespons"),
+    beat_response_desc: SharedString::new_static(
+        "Slag från bastrumma och bas ger en mjuk ljuspuls. För alla stilar utom Analys. Förblir av medan systemet är inställt på minskad rörelse.",
+    ),
     tilt: SharedString::new_static("Lutning"),
     tilt_desc: SharedString::new_static(
         "Lyfter diskanten runt 1 kHz med så många dB per oktav att en balanserad mix ser jämn ut. Analysatorer för mixning använder 4.5; ”Av” visar spektrumet som det är.",
@@ -627,6 +669,10 @@ static PL: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Znaczniki nad słupkami, które przez chwilę trzymają najwyższy poziom, a potem opadają. Dla stylów Słupki, LED, Promienie i Okrąg.",
     ),
+    beat_response: SharedString::new_static("Reakcja na uderzenia"),
+    beat_response_desc: SharedString::new_static(
+        "Uderzenia stopy i basu dają łagodny błysk światła. Dla wszystkich stylów oprócz stylu Analizator. Nie działa, gdy w systemie włączono ograniczenie ruchu.",
+    ),
     tilt: SharedString::new_static("Nachylenie"),
     tilt_desc: SharedString::new_static(
         "Podnosi wysokie tony wokół 1 kHz o tyle dB na oktawę, by zrównoważony miks wyglądał płasko. Analizatory do miksu używają 4.5; „Wył.” pokazuje widmo bez zmian.",
@@ -677,6 +723,10 @@ static CS: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Značky špiček"),
     peak_caps_desc: SharedString::new_static(
         "Značky nad sloupci, které chvíli drží nejvyšší úroveň a pak klesnou. Pro Sloupce, LED, Paprsky a Kruh.",
+    ),
+    beat_response: SharedString::new_static("Reakce na údery"),
+    beat_response_desc: SharedString::new_static(
+        "Údery kopáku a basy vyvolají jemné rozsvícení. Pro všechny styly kromě stylu Analyzátor. Zůstává vypnutá, když systém omezuje pohyb.",
     ),
     tilt: SharedString::new_static("Sklon"),
     tilt_desc: SharedString::new_static(
@@ -729,6 +779,10 @@ static TR: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Çubukların üstünde en yüksek seviyeyi kısa süre tutup sonra düşen işaretler. Çubuklar, LED, Işınlar ve Daire için.",
     ),
+    beat_response: SharedString::new_static("Vuruş tepkisi"),
+    beat_response_desc: SharedString::new_static(
+        "Kick ve bas vuruşları yumuşak bir ışık darbesi verir. Analizör dışındaki tüm stiller için. Sistemde hareketi azaltma açıkken çalışmaz.",
+    ),
     tilt: SharedString::new_static("Eğim"),
     tilt_desc: SharedString::new_static(
         "Dengeli bir miks düz görünsün diye 1 kHz çevresinde tizleri oktav başına bu kadar dB yükseltir. Miks analizörleri 4.5 kullanır; \"Kapalı\" spektrumu olduğu gibi gösterir.",
@@ -779,6 +833,10 @@ static ZH: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("峰值标记"),
     peak_caps_desc: SharedString::new_static(
         "柱条上方的标记，短暂保持最高电平后落下。用于柱状、LED、射线和圆环。",
+    ),
+    beat_response: SharedString::new_static("节拍响应"),
+    beat_response_desc: SharedString::new_static(
+        "底鼓和贝斯的重击会带来柔和的光线脉动。适用于除“分析仪”以外的所有样式。系统开启“减弱动态效果”时不生效。",
     ),
     tilt: SharedString::new_static("倾斜"),
     tilt_desc: SharedString::new_static(
@@ -831,6 +889,10 @@ static JA: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "バーの上で最大レベルを少しの間保持し、その後落ちる目印です。バー、LED、光線、サークル用。",
     ),
+    beat_response: SharedString::new_static("ビートへの反応"),
+    beat_response_desc: SharedString::new_static(
+        "キックやベースの打音に合わせて、光がやわらかく脈打ちます。アナライザー以外のすべてのスタイル用。システムで視差効果や動きを減らす設定がオンの間は動作しません。",
+    ),
     tilt: SharedString::new_static("傾き"),
     tilt_desc: SharedString::new_static(
         "1 kHz を中心に、高域を 1 オクターブあたりこの dB だけ持ち上げ、バランスの取れたミックスが平らに見えるようにします。ミックス用のアナライザーは 4.5 を使います。「オフ」はスペクトラムをそのまま表示します。",
@@ -881,6 +943,10 @@ static KO: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("피크 표시"),
     peak_caps_desc: SharedString::new_static(
         "막대 위에서 최고 레벨을 잠시 유지했다가 떨어지는 표시입니다. 막대, LED, 광선, 원형에 적용됩니다.",
+    ),
+    beat_response: SharedString::new_static("비트 반응"),
+    beat_response_desc: SharedString::new_static(
+        "킥과 베이스 타격에 맞춰 빛이 부드럽게 일렁입니다. 분석기를 제외한 모든 스타일에 적용됩니다. 시스템에서 동작 줄이기가 켜져 있으면 작동하지 않습니다.",
     ),
     tilt: SharedString::new_static("기울기"),
     tilt_desc: SharedString::new_static(
@@ -933,6 +999,10 @@ static VI: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "Vạch phía trên các cột giữ mức cao nhất trong chốc lát rồi rơi xuống. Dành cho Cột, LED, Tia và Vòng tròn.",
     ),
+    beat_response: SharedString::new_static("Phản ứng theo nhịp"),
+    beat_response_desc: SharedString::new_static(
+        "Tiếng trống kick và tiếng bass tạo ra nhịp sáng nhẹ. Dành cho mọi kiểu trừ Bộ phân tích. Không hoạt động khi hệ thống bật giảm chuyển động.",
+    ),
     tilt: SharedString::new_static("Độ nghiêng"),
     tilt_desc: SharedString::new_static(
         "Nâng dải cao quanh 1 kHz thêm chừng ấy dB mỗi quãng tám để một bản mix cân bằng trông phẳng. Các bộ phân tích dùng khi mix chọn 4.5; \"Tắt\" hiện phổ đúng như nó là.",
@@ -983,6 +1053,10 @@ static ID: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("Penanda puncak"),
     peak_caps_desc: SharedString::new_static(
         "Penanda di atas batang yang menahan level tertinggi sesaat lalu turun. Untuk Batang, LED, Sinar, dan Lingkaran.",
+    ),
+    beat_response: SharedString::new_static("Respons ketukan"),
+    beat_response_desc: SharedString::new_static(
+        "Hentakan kick dan bas memberi denyut cahaya yang lembut. Untuk semua gaya kecuali Penganalisis. Tetap mati selama sistem mengurangi gerakan.",
     ),
     tilt: SharedString::new_static("Kemiringan"),
     tilt_desc: SharedString::new_static(
@@ -1035,6 +1109,10 @@ static TH: SpectrumStrings = SpectrumStrings {
     peak_caps_desc: SharedString::new_static(
         "ขีดเหนือแท่งที่ค้างระดับสูงสุดไว้ชั่วครู่แล้วตกลงมา สำหรับแท่ง, LED, รังสี และวงกลม",
     ),
+    beat_response: SharedString::new_static("ตอบสนองต่อจังหวะ"),
+    beat_response_desc: SharedString::new_static(
+        "เสียงกระเดื่องและเสียงเบสทำให้แสงสว่างขึ้นอย่างนุ่มนวล สำหรับทุกสไตล์ยกเว้นตัววิเคราะห์ จะไม่ทำงานเมื่อระบบตั้งค่าให้ลดการเคลื่อนไหว",
+    ),
     tilt: SharedString::new_static("ความเอียง"),
     tilt_desc: SharedString::new_static(
         "ยกเสียงแหลมรอบ 1 kHz ขึ้นตามจำนวน dB ต่ออ็อกเทฟนี้ เพื่อให้มิกซ์ที่สมดุลดูเรียบ ตัววิเคราะห์สำหรับมิกซ์ใช้ 4.5 ส่วน \"ปิด\" แสดงสเปกตรัมตามจริง",
@@ -1085,6 +1163,10 @@ static HI: SpectrumStrings = SpectrumStrings {
     peak_caps: SharedString::new_static("शिखर चिह्न"),
     peak_caps_desc: SharedString::new_static(
         "बार के ऊपर के चिह्न जो सबसे ऊँचे स्तर को थोड़ी देर रोककर फिर गिरते हैं। बार, LED, किरणें और वृत्त के लिए।",
+    ),
+    beat_response: SharedString::new_static("बीट पर प्रतिक्रिया"),
+    beat_response_desc: SharedString::new_static(
+        "किक और बेस की चोट पर रोशनी हल्के से धड़कती है। विश्लेषक को छोड़कर हर शैली के लिए। सिस्टम में गति कम करने की सेटिंग चालू होने पर यह बंद रहता है।",
     ),
     tilt: SharedString::new_static("झुकाव"),
     tilt_desc: SharedString::new_static(

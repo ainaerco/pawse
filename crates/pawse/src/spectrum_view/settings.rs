@@ -9,6 +9,7 @@ use gpui_component::{
 use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 use ui_resources::i18n::spectrum_strings;
 
+use super::paint;
 use crate::settings_store::{
     SettingsStore, SpectrumFrameRate, SpectrumSmoothing, SpectrumStyle, SpectrumTilt,
     notify_save_error,
@@ -229,6 +230,26 @@ pub fn settings_group() -> SettingGroup {
                 }),
             )
             .description(s.peak_caps_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.beat_response.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let store = cx.global::<SettingsStore>();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-beat-response")
+                            .checked(store.spectrum_beat_response())
+                            .disabled(!paint::shows_beats(store.spectrum_style()))
+                            .on_click(|on, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_beat_response(*on) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.beat_response_desc.clone()),
         )
         .item(
             SettingItem::new(

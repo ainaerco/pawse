@@ -87,7 +87,7 @@ impl Edge {
 
 /// The colour itself, or, too close to the background, the same hue moved away from it.
 fn readable(light: Light, background: f32) -> Light {
-    let mut color = to_oklch(ramp::shown(light));
+    let mut color = to_oklch(ramp::shown(light, 1.));
     if (color.l - background).abs() >= GAP {
         return light;
     }
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn a_colour_too_close_to_the_background_moves_away_from_it() {
         for (background, light) in [(0.95, [0.9; 3]), (0.1, [0.002; 3]), (0.5, [0.12; 3])] {
-            let moved = to_oklch(ramp::shown(readable(light, background)));
+            let moved = to_oklch(ramp::shown(readable(light, background), 1.));
             assert!(
                 (moved.l - background).abs() > GAP - 0.02,
                 "{background}: {moved:?}"

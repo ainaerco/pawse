@@ -16,7 +16,7 @@ use gpui::{
     point,
 };
 use gpui_component::ActiveTheme;
-use spectrum::{Analyzer, Settings, ZONES};
+use spectrum::{Analyzer, Beat, Heard, Settings, ZONES};
 
 use crate::frame_grid;
 use crate::services::Services;
@@ -31,6 +31,7 @@ pub const COVER_FRACTION: f32 = 0.3;
 
 const IDLE_POLL: Duration = Duration::from_millis(250);
 const LATENCY_REFRESH: Duration = Duration::from_secs(3);
+const MOTION_REFRESH: Duration = Duration::from_secs(3);
 const ZONE_TEXT_REFRESH: Duration = Duration::from_millis(125);
 const HIDDEN_AFTER: Duration = Duration::from_secs(1);
 const DEFAULT_POINTS: usize = 256;
@@ -142,6 +143,12 @@ fn band_settings(style: SpectrumStyle, settings: Settings, count: usize) -> Sett
 
 pub struct SpectrumView {
     analyzer: Analyzer,
+    beat: Beat,
+    beat_response: bool,
+    /// The system's own setting, and when it was last read.
+    motion_reduced: bool,
+    motion_at: Option<Instant>,
+    track: Option<i64>,
     style: SpectrumStyle,
     settings: Settings,
     coloring: Coloring,
@@ -179,6 +186,11 @@ impl SpectrumView {
             cx.observe_global::<SettingsStore>(|this: &mut Self, cx| this.apply_settings(cx));
         let mut view = Self {
             analyzer: Analyzer::new(),
+            beat: Beat::default(),
+            beat_response: false,
+            motion_reduced: false,
+            motion_at: None,
+            track: None,
             style: SpectrumStyle::default(),
             settings: Settings::default(),
             coloring: Coloring::Level,
@@ -215,6 +227,33 @@ impl SpectrumView {
 
     pub fn set_cover_luma(&mut self, luma: f32) {
         self.cover_luma = luma;
+    }
+
+    /// The next track's hits are not compared with this one's.
+    pub fn set_track(&mut self, track: Option<i64>) {
+        if self.track != track {
+            self.track = track;
+            self.beat.reset();
+        }
+    }
+
+    /// Whether the picture answers the beat now; ends the pulse when it does not.
+    fn feels_beats(&mut self, now: Instant, cx: &Context<Self>) -> bool {
+        let mut feels = self.beat_response && paint::shows_beats(self.style) && !cx.reduce_motion();
+        if feels {
+            if self
+                .motion_at
+                .is_none_or(|at| now.duration_since(at) >= MOTION_REFRESH)
+            {
+                self.motion_at = Some(now);
+                self.motion_reduced = window_level::system_reduce_motion();
+            }
+            feels = !self.motion_reduced;
+        }
+        if !feels {
+            self.beat.reset();
+        }
+        feels
     }
 
     pub fn set_cover(&mut self, cover: Option<Arc<RenderImage>>) {
@@ -277,6 +316,8 @@ impl SpectrumView {
                 tap.set_active(false);
             }
             self.analyzer.reset();
+            self.beat.reset();
+            self.motion_at = None;
             self.hover = None;
             self.readout = None;
             self.cover = None;
@@ -322,6 +363,7 @@ impl SpectrumView {
             store.spectrum_shade_by_level(),
         );
         let caps = store.spectrum_peak_caps();
+        self.beat_response = store.spectrum_beat_response();
         if coloring != self.coloring || caps != self.caps || edge_colors != self.edge_colors {
             self.edge_colors = edge_colors;
             self.coloring = coloring;
@@ -372,6 +414,7 @@ impl SpectrumView {
             new.set_active(true);
         }
         self.tap = tap;
+        self.beat.reset();
         self.latency_at = None;
     }
 
@@ -405,18 +448,20 @@ impl SpectrumView {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
         self.last_tick = now;
+        let read_at = self.tap.as_ref().map_or(0, |tap| tap.sample_rate());
         let heard = self.tap.as_ref().and_then(|tap| {
-            let rate = tap.sample_rate();
             tap.read(
-                self.analyzer.signal_tail_mut(rate),
-                spectrum::window_len(rate) / 2,
+                self.analyzer.signal_tail_mut(read_at),
+                spectrum::window_len(read_at) / 2,
             )
         });
+        let feels_beats = self.feels_beats(now, cx);
         let rate = heard.map(|heard| heard.rate);
         if rate.is_none()
             && self
                 .analyzer
                 .is_settled(paint::draws_peaks(self.style, self.caps))
+            && self.beat.is_settled()
         {
             self.idle = true;
             return IDLE_POLL;
@@ -439,6 +484,16 @@ impl SpectrumView {
         }
         self.analyzer
             .update(rate, heard.map_or(0, |heard| heard.ahead), dt);
+        if feels_beats {
+            let heard = heard.map(|heard| Heard {
+                samples: self.analyzer.signal_tail(read_at),
+                rate: heard.rate,
+                ahead: heard.ahead,
+                end: heard.end,
+                from: heard.from,
+            });
+            self.beat.update(heard, dt);
+        }
         if self.style == SpectrumStyle::Analyzer
             && now.duration_since(self.zone_text_at) >= ZONE_TEXT_REFRESH
         {
@@ -542,6 +597,7 @@ impl Render for SpectrumView {
                                 edge: this.edge.as_deref(),
                                 palette,
                                 cover_luma: this.cover_luma,
+                                pulse: this.beat.pulse(),
                                 hovered: this.hover.is_some(),
                                 readout: this.readout.as_ref().map(|(i, text)| (*i, text)),
                                 zone_text: &this.zone_text,
