@@ -51,6 +51,7 @@ struct PlaylistRowData {
     name: SharedString,
     count_label: SharedString,
     folder: Option<SharedString>,
+    smart: bool,
 }
 
 impl PlaylistRowData {
@@ -66,6 +67,7 @@ impl PlaylistRowData {
                     .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
                     .unwrap_or_default()
             }),
+            smart: summary.smart,
         }
     }
 }
@@ -269,6 +271,15 @@ impl PlaylistsView {
         let (items, sizes) = Self::build_items(self.row_data.len(), self.all_tracks_count > 0);
         self.items = items;
         self.item_sizes = Rc::new(sizes);
+    }
+
+    /// Plays and likes move smart playlists' counts without a playlist event.
+    pub fn recount_smart(&mut self, cx: &mut Context<Self>) {
+        if self.playlists_all.iter().any(|playlist| playlist.smart) {
+            self.playlists_all = cx.global::<Services>().library.playlists();
+            self.recompute_visible();
+            cx.notify();
+        }
     }
 
     fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -717,6 +728,7 @@ fn playlist_row(
     let pending_delete = view.pending_delete_id == Some(playlist_id);
     let folder = row.folder.clone();
     let file_backed = folder.is_some();
+    let smart = row.smart;
     let name: gpui::AnyElement = match folder {
         Some(folder) => v_flex()
             .flex_1()
@@ -815,6 +827,8 @@ fn playlist_row(
             svg()
                 .path(if file_backed {
                     "icons/folder-playlist.svg"
+                } else if smart {
+                    "icons/smart-playlist.svg"
                 } else {
                     "icons/s1-playlists.svg"
                 })

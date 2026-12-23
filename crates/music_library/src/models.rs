@@ -381,6 +381,14 @@ pub struct PlaylistSummary {
     pub created_at: i64,
     pub track_count: i64,
     pub file_path: Option<String>,
+    pub smart: bool,
+}
+
+impl PlaylistSummary {
+    /// Whether tracks can be added by hand: neither a folder nor a smart playlist.
+    pub fn takes_tracks(&self) -> bool {
+        self.file_path.is_none() && !self.smart
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

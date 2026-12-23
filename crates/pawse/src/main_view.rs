@@ -564,6 +564,7 @@ impl MainView {
                     library.set_artists_grouping(grouping);
                     crate::services::publish_remote_library_change(cx);
                 }
+                crate::similar_tracks::genres::publish_shown(cx);
                 let settings = cx.global::<SettingsStore>();
                 let (online, prefer_web) = (
                     settings.lyrics_from_internet(),

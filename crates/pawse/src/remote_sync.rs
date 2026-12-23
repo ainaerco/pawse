@@ -302,7 +302,7 @@ pub fn copy_into_playlists(
 ) -> music_library::Result<(PlaylistImport, Vec<i64>)> {
     let mut local: HashMap<String, i64> = HashMap::new();
     for playlist in repo.playlists()? {
-        if playlist.file_path.is_none() {
+        if playlist.takes_tracks() {
             local.entry(playlist.name).or_insert(playlist.id);
         }
     }
@@ -764,6 +764,39 @@ mod tests {
         assert_eq!(repo.playlists().unwrap().len(), 2);
         assert_eq!(entries(road), vec![local, remote]);
         assert_eq!(entries(dads), vec![local]);
+    }
+
+    #[test]
+    fn an_import_never_goes_into_a_smart_playlist_of_the_same_name() {
+        let path =
+            std::env::temp_dir().join(format!("pawse-smart-import-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let repo = SqliteLibrary::open_at(&path).unwrap();
+        let track = repo
+            .upsert_track(
+                &music_library::NewTrack {
+                    path: "/m/a.flac".into(),
+                    ..Default::default()
+                },
+                None,
+                &[],
+            )
+            .unwrap();
+        let smart = repo
+            .create_smart_playlist("Road", &Default::default())
+            .unwrap();
+        let found = vec![FoundPlaylist {
+            name: "Road".into(),
+            items: vec![track],
+            found: 1,
+            total: 1,
+        }];
+        let (report, touched) = copy_into_playlists(&repo, found).unwrap();
+        assert_eq!(report.added, 1);
+        assert_ne!(touched, [smart]);
+        assert_eq!(repo.tracks_for_playlist(touched[0]).unwrap().len(), 1);
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
     }
 
     fn song_json(id: &str, cover: &str) -> serde_json::Value {

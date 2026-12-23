@@ -21,6 +21,7 @@ use crate::models::{
     TrackAnalysis, TrackListing,
 };
 use crate::repository::{LibraryRepository, ScanWrite};
+use crate::smart_playlists::{SmartRules, TextField, TrackFacts};
 
 /// Tracks committed per transaction during a batched scan. One `fsync` per
 /// batch (with `synchronous = NORMAL`) instead of one per track.
@@ -1346,15 +1347,125 @@ fn apply_file_playlists(
     Ok(changes)
 }
 
-fn is_file_playlist(conn: &Connection, playlist_id: i64) -> Result<bool> {
+fn is_read_only_playlist(conn: &Connection, playlist_id: i64) -> Result<bool> {
     Ok(conn
         .query_row(
-            "SELECT file_path IS NOT NULL FROM playlists WHERE id = ?1",
+            "SELECT file_path IS NOT NULL \
+                 OR EXISTS(SELECT 1 FROM smart_playlists WHERE playlist_id = playlists.id) \
+             FROM playlists WHERE id = ?1",
             [playlist_id],
             |row| row.get::<_, bool>(0),
         )
         .optional()?
         .unwrap_or(false))
+}
+
+fn parse_smart_rules(playlist_id: i64, stored: &str) -> Result<SmartRules> {
+    serde_json::from_str(stored).map_err(|e| {
+        LibraryError::InvalidData(format!("rules of smart playlist {playlist_id}: {e}"))
+    })
+}
+
+fn stored_smart_rules(conn: &Connection, playlist_id: i64) -> Result<Option<SmartRules>> {
+    conn.prepare_cached("SELECT rules FROM smart_playlists WHERE playlist_id = ?1")?
+        .query_row([playlist_id], |row| row.get::<_, String>(0))
+        .optional()?
+        .map(|stored| parse_smart_rules(playlist_id, &stored))
+        .transpose()
+}
+
+fn encode_smart_rules(rules: &SmartRules) -> Result<String> {
+    serde_json::to_string(rules)
+        .map_err(|e| LibraryError::InvalidData(format!("smart playlist rules: {e}")))
+}
+
+/// Every catalog track in display order. Credits and genres, a query each over the
+/// whole library, are read only when one of `rules` asks for them.
+fn load_track_facts(
+    conn: &Connection,
+    rules: &[&SmartRules],
+    sound: Option<&SoundGenres>,
+) -> Result<Vec<TrackFacts>> {
+    let asked = |field| rules.iter().any(|rules| rules.asks_for(field));
+    let mut stmt = conn.prepare_cached(
+        "WITH stats AS MATERIALIZED ( \
+             SELECT track_id, COUNT(*) AS plays, MAX(started_at) AS last_played FROM plays \
+             WHERE track_id IS NOT NULL AND qualified = 1 GROUP BY track_id \
+         ) \
+         SELECT t.id, t.title, al.title, COALESCE(t.year, al.year), t.duration_ms, \
+             EXISTS(SELECT 1 FROM liked_track_ids lk WHERE lk.track_id = t.id), \
+             m.created_at, COALESCE(s.plays, 0), s.last_played \
+         FROM tracks t \
+         JOIN media_items m ON m.id = t.id \
+         LEFT JOIN albums al ON al.id = t.album_id \
+         LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
+         LEFT JOIN artists art ON art.id = aa.artist_id \
+         LEFT JOIN stats s ON s.track_id = t.id \
+         ORDER BY art.sort_name COLLATE NOCASE, COALESCE(al.year, 0), \
+             al.title COLLATE NOCASE, t.disc_number, t.track_number, t.title, t.id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(TrackFacts {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            album: row.get(2)?,
+            year: row.get(3)?,
+            duration_ms: row.get(4)?,
+            liked: row.get(5)?,
+            added: row.get(6)?,
+            plays: row.get(7)?,
+            last_played: row.get(8)?,
+            ..Default::default()
+        })
+    })?;
+    let mut facts = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    let slots: HashMap<i64, usize> = facts.iter().enumerate().map(|(ix, t)| (t.id, ix)).collect();
+    let mut attach = |sql: &str,
+                      params: &[&dyn rusqlite::ToSql],
+                      list: fn(&mut TrackFacts) -> &mut Vec<String>|
+     -> Result<()> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(params)?;
+        while let Some(row) = rows.next()? {
+            if let Some(&slot) = slots.get(&row.get(0)?) {
+                list(&mut facts[slot]).push(row.get(1)?);
+            }
+        }
+        Ok(())
+    };
+    if asked(TextField::Artist) {
+        attach(
+            "SELECT ta.track_id, a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id",
+            &[],
+            |track| &mut track.artists,
+        )?;
+    }
+    if asked(TextField::AlbumArtist) {
+        attach(
+            "SELECT t.id, a.name FROM tracks t \
+             JOIN album_artists aa ON aa.album_id = t.album_id \
+             JOIN artists a ON a.id = aa.artist_id",
+            &[],
+            |track| &mut track.album_artists,
+        )?;
+    }
+    if asked(TextField::Genre) {
+        attach(
+            "SELECT tg.track_id, g.key FROM track_genres tg JOIN genres g ON g.id = tg.genre_id",
+            &[],
+            |track| &mut track.genres,
+        )?;
+        if let Some(sound) = sound {
+            attach(
+                "WITH sg(id, key) AS (SELECT value->>0, value->>1 FROM json_each(?1)) \
+                 SELECT s.item_id, sg.key FROM sg \
+                 JOIN track_sound_genres s ON s.genre = sg.id AND s.score >= ?2",
+                &[&sound_names(sound.names), &sound.min_score],
+                |track| &mut track.genres,
+            )?;
+        }
+    }
+    Ok(facts)
 }
 
 fn resolve_local_item(
@@ -1482,6 +1593,7 @@ impl SqliteLibrary {
             liked_playlist_id: 0,
         };
         lib.run_migrations()?;
+        lib.ensure_smart_playlists_table()?;
         lib.liked_playlist_id = lib.ensure_liked_playlist()?;
         Ok(lib)
     }
@@ -1504,6 +1616,7 @@ impl SqliteLibrary {
             liked_playlist_id: 0,
         };
         lib.run_migrations()?;
+        lib.ensure_smart_playlists_table()?;
         lib.liked_playlist_id = lib.ensure_liked_playlist()?;
         Ok(lib)
     }
@@ -1525,6 +1638,16 @@ impl SqliteLibrary {
         let applied = apply_migrations(&mut conn, user_version);
         conn.pragma_update(None, "foreign_keys", "ON")?;
         applied
+    }
+
+    fn ensure_smart_playlists_table(&self) -> Result<()> {
+        self.conn.lock().unwrap().execute_batch(
+            "CREATE TABLE IF NOT EXISTS smart_playlists ( \
+                 playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE, \
+                 rules TEXT NOT NULL \
+             )",
+        )?;
+        Ok(())
     }
 
     fn ensure_liked_playlist(&self) -> Result<i64> {
@@ -3004,7 +3127,8 @@ impl LibraryRepository for SqliteLibrary {
                 p.name,
                 p.created_at,
                 COUNT(pt.track_id) AS track_count,
-                p.file_path
+                p.file_path,
+                EXISTS(SELECT 1 FROM smart_playlists sp WHERE sp.playlist_id = p.id)
             FROM playlists p
             LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
             WHERE p.id != ?1
@@ -3026,6 +3150,7 @@ impl LibraryRepository for SqliteLibrary {
                 created_at: row.get(2)?,
                 track_count: row.get(3)?,
                 file_path: row.get(4)?,
+                smart: row.get(5)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -3040,7 +3165,7 @@ impl LibraryRepository for SqliteLibrary {
     fn add_tracks_to_playlist(&self, playlist_id: i64, track_ids: &[i64]) -> Result<usize> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if is_file_playlist(&tx, playlist_id)? {
+        if is_read_only_playlist(&tx, playlist_id)? {
             return Ok(0);
         }
         let mut next_position: i64 = tx
@@ -3073,7 +3198,7 @@ impl LibraryRepository for SqliteLibrary {
     fn remove_track_from_playlist(&self, playlist_id: i64, track_id: i64) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if is_file_playlist(&tx, playlist_id)? {
+        if is_read_only_playlist(&tx, playlist_id)? {
             return Ok(());
         }
         // Remove the lowest-position occurrence of the track (Spotify-ish: if
@@ -3110,7 +3235,7 @@ impl LibraryRepository for SqliteLibrary {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if is_file_playlist(&tx, playlist_id)? {
+        if is_read_only_playlist(&tx, playlist_id)? {
             return Ok(());
         }
         let mut ids: Vec<i64> = {
@@ -3140,6 +3265,92 @@ impl LibraryRepository for SqliteLibrary {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    fn create_smart_playlist(&self, name: &str, rules: &SmartRules) -> Result<i64> {
+        let rules = encode_smart_rules(rules)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO playlists (name, created_at) VALUES (?1, ?2)",
+            rusqlite::params![name, unix_now()],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO smart_playlists (playlist_id, rules) VALUES (?1, ?2)",
+            rusqlite::params![id, rules],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn is_smart_playlist(&self, playlist_id: i64) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM smart_playlists WHERE playlist_id = ?1)",
+            [playlist_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn smart_rules(&self, playlist_id: i64) -> Result<Option<SmartRules>> {
+        stored_smart_rules(&self.conn.lock().unwrap(), playlist_id)
+    }
+
+    fn set_smart_rules(&self, playlist_id: i64, rules: &SmartRules) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE smart_playlists SET rules = ?2 WHERE playlist_id = ?1",
+            rusqlite::params![playlist_id, encode_smart_rules(rules)?],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn smart_playlist_tracks(
+        &self,
+        playlist_id: i64,
+        sound: Option<&SoundGenres>,
+    ) -> Result<Option<Vec<Track>>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some(rules) = stored_smart_rules(&tx, playlist_id)? else {
+            return Ok(None);
+        };
+        let picked = rules.pick(&load_track_facts(&tx, &[&rules], sound)?, unix_now());
+        let sql = format!(
+            "SELECT {TRACK_COLUMNS_T} FROM json_each(?1) j \
+             CROSS JOIN tracks t ON t.id = j.value ORDER BY j.key",
+        );
+        let mut stmt = tx.prepare_cached(&sql)?;
+        let rows = stmt.query_map([serde_json::Value::from(picked).to_string()], map_track_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map(Some)
+            .map_err(LibraryError::Database)
+    }
+
+    fn smart_playlist_counts(&self, sound: Option<&SoundGenres>) -> Result<HashMap<i64, i64>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let stored: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare_cached("SELECT playlist_id, rules FROM smart_playlists")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut readable: Vec<(i64, SmartRules)> = Vec::with_capacity(stored.len());
+        for (id, rules) in stored {
+            match parse_smart_rules(id, &rules) {
+                Ok(rules) => readable.push((id, rules)),
+                Err(e) => log::warn!("{e}"),
+            }
+        }
+        if readable.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rules: Vec<&SmartRules> = readable.iter().map(|(_, rules)| rules).collect();
+        let facts = load_track_facts(&tx, &rules, sound)?;
+        let now = unix_now();
+        Ok(readable
+            .iter()
+            .map(|(id, rules)| (*id, rules.count(&facts, now)))
+            .collect())
     }
 
     fn move_liked_track(&self, from: usize, to: usize) -> Result<()> {

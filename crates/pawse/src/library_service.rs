@@ -167,6 +167,7 @@ pub struct LibraryService {
     scan_state: Arc<ScanState>,
     artists_grouping: Arc<AtomicU8>,
     lyrics_prefs: Arc<LyricsPrefs>,
+    sound_genres: Arc<AtomicBool>,
 }
 
 fn grouping_to_u8(grouping: ArtistGrouping) -> u8 {
@@ -221,6 +222,7 @@ pub struct LibraryAccess {
     repo: Arc<dyn LibraryRepository>,
     artists_grouping: Arc<AtomicU8>,
     lyrics_prefs: Arc<LyricsPrefs>,
+    sound_genres: Arc<AtomicBool>,
     fetch_gate: Arc<FetchGate>,
     media: Option<crate::remote_media::RemoteMedia>,
 }
@@ -380,9 +382,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
     }
 
     fn playlists(&self) -> Vec<pawse_remote::PlaylistEntry> {
-        self.repo
-            .playlists()
-            .unwrap_or_default()
+        listed_playlists(&*self.repo, &self.sound_genres)
             .into_iter()
             .map(|p| pawse_remote::PlaylistEntry {
                 id: p.id,
@@ -400,10 +400,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
             .into_iter()
             .find(|p| p.id == playlist_id)?
             .name;
-        let tracks = self
-            .repo
-            .tracks_for_playlist(playlist_id)
-            .unwrap_or_default();
+        let tracks = playlist_tracks(&*self.repo, &self.sound_genres, playlist_id);
         Some(pawse_remote::PlaylistDetail {
             id: playlist_id,
             name,
@@ -446,6 +443,48 @@ impl pawse_remote::LibraryReader for LibraryAccess {
             text,
             searchable,
             searching,
+        }
+    }
+}
+
+fn sound_filter(shown: &AtomicBool) -> Option<music_library::SoundGenres<'static>> {
+    shown
+        .load(Ordering::Relaxed)
+        .then(crate::similar_tracks::genres::heard)
+}
+
+fn listed_playlists(
+    repo: &dyn LibraryRepository,
+    sound_genres: &AtomicBool,
+) -> Vec<music_library::PlaylistSummary> {
+    let mut playlists = repo.playlists().unwrap_or_default();
+    if playlists.iter().any(|playlist| playlist.smart) {
+        let counts = repo
+            .smart_playlist_counts(sound_filter(sound_genres).as_ref())
+            .unwrap_or_else(|e| {
+                log::error!("Failed to count smart playlists: {e}");
+                HashMap::new()
+            });
+        for playlist in &mut playlists {
+            if let Some(count) = counts.get(&playlist.id) {
+                playlist.track_count = *count;
+            }
+        }
+    }
+    playlists
+}
+
+fn playlist_tracks(
+    repo: &dyn LibraryRepository,
+    sound_genres: &AtomicBool,
+    playlist_id: i64,
+) -> Vec<music_library::Track> {
+    match repo.smart_playlist_tracks(playlist_id, sound_filter(sound_genres).as_ref()) {
+        Ok(Some(tracks)) => tracks,
+        Ok(None) => repo.tracks_for_playlist(playlist_id).unwrap_or_default(),
+        Err(e) => {
+            log::error!("Failed to read smart playlist {playlist_id}: {e}");
+            Vec::new()
         }
     }
 }
@@ -728,6 +767,7 @@ impl LibraryService {
             scan_state: Arc::new(scan_state),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(artists_grouping))),
             lyrics_prefs: Arc::default(),
+            sound_genres: Arc::default(),
         }
     }
 
@@ -742,6 +782,11 @@ impl LibraryService {
     pub fn set_artists_grouping(&self, grouping: ArtistGrouping) {
         self.artists_grouping
             .store(grouping_to_u8(grouping), Ordering::Relaxed);
+    }
+
+    /// Whether smart playlists match heard genres too, as the Genres screen does.
+    pub fn set_sound_genres(&self, shown: bool) {
+        self.sound_genres.store(shown, Ordering::Relaxed);
     }
 
     pub fn set_lyrics_prefs(&self, online: bool, prefer_web: bool) -> bool {
@@ -933,6 +978,7 @@ impl LibraryService {
             repo: self.repo.clone(),
             artists_grouping: self.artists_grouping.clone(),
             lyrics_prefs: self.lyrics_prefs.clone(),
+            sound_genres: self.sound_genres.clone(),
             fetch_gate: self.lyrics_fetch_gate.clone(),
             media: None,
         }
@@ -1060,13 +1106,29 @@ impl LibraryService {
     }
 
     pub fn playlists(&self) -> Vec<music_library::PlaylistSummary> {
-        self.repo.playlists().unwrap_or_default()
+        listed_playlists(&*self.repo, &self.sound_genres)
+    }
+
+    pub fn playlists_taking_tracks(&self) -> Vec<music_library::PlaylistSummary> {
+        let mut playlists = self.repo.playlists().unwrap_or_default();
+        playlists.retain(music_library::PlaylistSummary::takes_tracks);
+        playlists
+    }
+
+    pub fn has_playlist(&self, playlist_id: i64) -> bool {
+        self.repo
+            .playlists()
+            .unwrap_or_default()
+            .iter()
+            .any(|playlist| playlist.id == playlist_id)
+    }
+
+    pub fn is_smart_playlist(&self, playlist_id: i64) -> bool {
+        self.repo.is_smart_playlist(playlist_id).unwrap_or(false)
     }
 
     pub fn tracks_for_playlist(&self, playlist_id: i64) -> Vec<music_library::Track> {
-        self.repo
-            .tracks_for_playlist(playlist_id)
-            .unwrap_or_default()
+        playlist_tracks(&*self.repo, &self.sound_genres, playlist_id)
     }
 
     pub fn playlists_containing_track(&self, track_id: i64) -> Vec<i64> {
@@ -3838,6 +3900,7 @@ mod tests {
             repo: Arc::new(repo),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            sound_genres: Arc::default(),
             fetch_gate: Arc::default(),
             media: None,
         };
@@ -3918,6 +3981,7 @@ mod tests {
             repo: repo.clone(),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            sound_genres: Arc::default(),
             fetch_gate: gate.clone(),
             media: None,
         };
@@ -3999,6 +4063,7 @@ mod tests {
             repo: Arc::new(repo),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            sound_genres: Arc::default(),
             fetch_gate: Arc::default(),
             media: None,
         };
@@ -4023,6 +4088,47 @@ mod tests {
         assert!(access.album_detail(older.max(newer) + 1).is_none());
 
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn smart_playlists_are_listed_with_their_count_and_opened_by_their_rules() {
+        use music_library::{SmartRule, SmartRules};
+        let ws = Workspace::new();
+        let tracks = ["/m/liked.flac", "/m/other.flac"].map(|path| {
+            let track = music_library::NewTrack {
+                path: path.into(),
+                ..Default::default()
+            };
+            ws.repo.upsert_track(&track, None, &[]).unwrap()
+        });
+        ws.repo.set_liked(tracks[0], true).unwrap();
+        let own = ws.repo.create_playlist("Own").unwrap();
+        ws.repo.add_track_to_playlist(own, tracks[1]).unwrap();
+        let smart = ws
+            .repo
+            .create_smart_playlist(
+                "Smart",
+                &SmartRules {
+                    rules: vec![SmartRule::Liked(true)],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let sound = AtomicBool::new(false);
+        let counts: Vec<(i64, i64)> = listed_playlists(&ws.repo, &sound)
+            .iter()
+            .map(|p| (p.id, p.track_count))
+            .collect();
+        assert_eq!(counts, [(own, 1), (smart, 1)]);
+        let ids = |id| -> Vec<i64> {
+            playlist_tracks(&ws.repo, &sound, id)
+                .iter()
+                .map(|t| t.id)
+                .collect()
+        };
+        assert_eq!(ids(own), [tracks[1]]);
+        assert_eq!(ids(smart), [tracks[0]]);
     }
 
     #[test]

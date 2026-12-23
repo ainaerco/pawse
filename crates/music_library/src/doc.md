@@ -29,6 +29,8 @@ scrobble engine (`scrobble/src/doc.md`); running the sound analysis
   local file that is this track's alone, not a cue piece), never parsing `path`.
 - `adoption.rs` — `match_tracks`, `normalize_tag` (shared with the scrobble like-import
   and `similar_tracks`). `album_artists.rs` — `derive_album_artists`, `is_credit_of`.
+- `smart_playlists.rs` — `SmartRules`: the rules of a smart playlist, their stored form,
+  matching and order, pure over `TrackFacts`.
 - `genres.rs` — `normalize_genres`, the one rule from raw genre values to catalog
   genres: split on `,` `;` `/` (not `&`: `Drum & Bass`, `R&B` stay whole), drop junk and
   bare numbers, dedup case-insensitively. The indexer and `project_remote_tracks` both
@@ -319,7 +321,8 @@ album apart.
   does: they run after every scan, and waiting on a server listing's lock must not hold
   `conn`. With the feature off a scan writes nothing.
   `rename_playlist`, `delete_playlist`, `add_tracks_to_playlist`,
-  `remove_track_from_playlist` and `move_track_in_playlist` leave one untouched.
+  `remove_track_from_playlist` and `move_track_in_playlist` leave one untouched
+  (the last three share `is_read_only_playlist` with smart playlists).
 - `playlists()` lists own playlists first (creation order), then folder playlists by
   name. A folder playlist with no entries is kept, so its stamp spares re-reading the
   file, but not listed.
@@ -365,6 +368,33 @@ album apart.
   the titles, so a track written while the lookup waited still counts as newer (`>=`:
   both are whole seconds). Items dated in the future are ignored until their time, or
   each lookup would save a `fetched_at` still below them.
+
+## Smart playlists (`smart_playlists.rs`)
+
+- A smart playlist is a `playlists` row with a `smart_playlists` row (`rules`, JSON) and no
+  `playlist_tracks`: its tracks are picked at each read by `smart_playlist_tracks`, so
+  adding, removing and moving do nothing. `tracks_for_playlist` finds it empty and
+  `playlists()` leaves its count 0; `smart_playlist_counts` gives the counts, over one read
+  of the library. In a 50,000-track library a read takes about 0.1 s, as `all_tracks` does.
+- `smart_playlists` is created at open with `IF NOT EXISTS`, outside `MIGRATIONS`: a
+  fork's numbered step would clash with upstream's step of the same number, and one of
+  them would never run. A change to this table must keep that in mind. Playlist ids are
+  reused, so the row goes with its playlist (`ON DELETE CASCADE`). A build without the
+  feature shows the playlist as an empty one.
+- Rules this version cannot read (an unknown rule or setting) fail that playlist alone:
+  skipping the unknown part would widen the match. It stays read-only.
+- Only qualified plays count (`scrobble::should_scrobble`: half the track or 4 minutes,
+  never a track under 30 seconds), for the play count and for the last play.
+  `track_listings` and `play_stats` count every play.
+- Text ignores case and compares whole values unless the rule says "contains". An artist
+  rule looks at every credit; "is not" needs all of them to differ. A genre matches as on
+  the Genres screen: the catalog's normalized keys, plus heard genres while `sound` is
+  given. An unknown year or length matches no number rule; "not played in N days" takes a
+  track never played.
+- `Artist` sort is the display order of `all_tracks`; the other sorts keep it for ties and
+  put unknown values last in both directions. `Random` orders by a hash of the stored seed
+  and the track id, so it is the same at every read and a new track only slots in.
+- "Added" is `media_items.created_at`: tracks from before migration 9 share its date.
 
 ## Listening history and the scrobble queue
 
@@ -463,7 +493,7 @@ and read only by `pawse::normalization`, which keeps every row in memory.
 ## Migrations
 
 There are real users: a schema change is a new versioned step in `MIGRATIONS` (bump
-`user_version`), never a wipe. Re-deriving track data from files is
+`user_version`), never a wipe; `smart_playlists` is the one exception ("Smart playlists"). Re-deriving track data from files is
 `INDEXER_FORMAT_VERSION`'s job, not a migration's.
 
 - The probe in `SqliteLibrary::open` that deletes a database lacking old-schema

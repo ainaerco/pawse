@@ -213,7 +213,12 @@ trigger (`main_view/doc.md`).
   `folder_playlists` (`LibraryService::set_folder_playlists`) and shows selected while on.
   Folder playlists follow own playlists with the folder icon and their folder's name under
   the title, and have no rename or delete; their page has no reorder or remove
-  (`PlaylistTracksView` `editable`).
+  (`TrackListKind`).
+- Smart playlists stand among own playlists with their own icon, and can be renamed,
+  deleted and exported, not reordered or edited by hand. An open one is not re-read as its
+  tracks are played or liked, or rows would vanish under the pointer; opening it again,
+  a rescan or new rules do that. The counts on the Playlists tab are renewed whenever the
+  tab comes up (`recount_smart`).
 - Import dialog: `PlaylistImport` is owned by `PlaylistsView`, so closing the dialog
   mid-import loses nothing. The files section is always shown; the servers section only
   while a server that imports playlists is configured. Files or folders picked together
@@ -226,7 +231,7 @@ trigger (`main_view/doc.md`).
   server, default mine; the hint under "all" warns that a server admin also gets other
   users' private playlists. What an import does: `pawse/src/doc.md`, "Playlist
   import".
-- Export: a button on an own playlist's header (not folder playlists, not All tracks) and
+- Export: a button on an own or smart playlist's header (not folder playlists, not All tracks) and
   at the right of Liked's top row, which also holds the "Unavailable" label. It saves the
   whole list in page order, the filter ignored. Only tracks with their own local file go
   in (`Track::own_file`): a server track has no path a file could keep (a stream URL

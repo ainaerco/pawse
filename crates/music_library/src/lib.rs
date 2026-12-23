@@ -6,6 +6,7 @@ pub mod migrations;
 pub mod models;
 pub mod remote;
 pub mod repository;
+pub mod smart_playlists;
 pub mod sqlite;
 pub mod thumbnail;
 
@@ -21,6 +22,10 @@ pub use models::{
     lyrics_source,
 };
 pub use repository::{LibraryRepository, ScanWrite};
+pub use smart_playlists::{
+    DateField, DateOp, NumberField, NumberOp, SmartMatch, SmartRule, SmartRules, SmartSort,
+    TextField, TextOp,
+};
 pub use sqlite::{SqliteLibrary, clean_album_title, compute_sort_name, sha256_hex};
 
 pub const NO_METADATA_ALBUM_ID: i64 = -1;
@@ -5957,6 +5962,262 @@ mod tests {
         let u = by_id(unplayed);
         assert_eq!((u.plays, u.last_played), (0, None));
         assert!(u.liked);
+    }
+
+    fn a_smart_library() -> (SqliteLibrary, PathBuf, [i64; 3]) {
+        let (lib, path) = create_test_db();
+        let tool = lib.upsert_artist("Tool").unwrap();
+        let guest = lib.upsert_artist("Guest").unwrap();
+        let album = lib.upsert_album("Fear Inoculum", Some(2019), None).unwrap();
+        lib.set_album_artists(album, &[(tool, 0)]).unwrap();
+        let track = |title: &str, number, artists: &[(i64, i32)]| {
+            lib.upsert_track(
+                &NewTrack {
+                    path: format!("/m/{title}.flac"),
+                    title: Some(title.into()),
+                    track_number: Some(number),
+                    duration_ms: Some(700_000),
+                    ..Default::default()
+                },
+                Some(album),
+                artists,
+            )
+            .unwrap()
+        };
+        let ids = [
+            track("Pneuma", 1, &[(tool, 0)]),
+            track("Invincible", 2, &[(tool, 0), (guest, 1)]),
+            track("Descending", 3, &[(tool, 0)]),
+        ];
+        (lib, path, ids)
+    }
+
+    fn smart_ids(lib: &SqliteLibrary, rules: SmartRules) -> Vec<i64> {
+        smart_ids_heard(lib, rules, None)
+    }
+
+    fn smart_ids_heard(
+        lib: &SqliteLibrary,
+        rules: SmartRules,
+        sound: Option<&SoundGenres>,
+    ) -> Vec<i64> {
+        let id = lib.create_smart_playlist("Smart", &rules).unwrap();
+        let ids: Vec<i64> = lib
+            .smart_playlist_tracks(id, sound)
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            lib.smart_playlist_counts(sound).unwrap()[&id],
+            ids.len() as i64
+        );
+        lib.delete_playlist(id).unwrap();
+        ids
+    }
+
+    fn one_rule(rule: SmartRule) -> SmartRules {
+        SmartRules {
+            rules: vec![rule],
+            ..Default::default()
+        }
+    }
+
+    fn text_is(field: TextField, value: &str) -> SmartRules {
+        one_rule(SmartRule::Text {
+            field,
+            op: TextOp::Is,
+            value: value.into(),
+        })
+    }
+
+    #[test]
+    fn smart_playlists_read_every_field_from_the_library() {
+        let (lib, _path, [pneuma, invincible, descending]) = a_smart_library();
+        lib.set_liked(descending, true).unwrap();
+        lib.set_track_genres(invincible, &["Drum & Bass".into()])
+            .unwrap();
+        let number = |field, op, value| one_rule(SmartRule::Number { field, op, value });
+        let all = vec![pneuma, invincible, descending];
+
+        assert_eq!(smart_ids(&lib, SmartRules::default()), all);
+        assert_eq!(
+            smart_ids(&lib, text_is(TextField::Title, "pneuma")),
+            [pneuma]
+        );
+        assert_eq!(
+            smart_ids(&lib, text_is(TextField::Artist, "guest")),
+            [invincible]
+        );
+        assert_eq!(
+            smart_ids(&lib, text_is(TextField::AlbumArtist, "tool")),
+            all
+        );
+        assert_eq!(
+            smart_ids(&lib, text_is(TextField::Album, "fear inoculum")),
+            all
+        );
+        assert_eq!(
+            smart_ids(&lib, text_is(TextField::Genre, "drum & bass")),
+            [invincible]
+        );
+        assert_eq!(
+            smart_ids(&lib, one_rule(SmartRule::Liked(true))),
+            [descending]
+        );
+        assert_eq!(
+            smart_ids(&lib, number(NumberField::Year, NumberOp::Is, 2019)),
+            all,
+            "the album's year stands in for a missing one"
+        );
+        assert_eq!(
+            smart_ids(&lib, number(NumberField::DurationSecs, NumberOp::Is, 700)),
+            all
+        );
+        assert_eq!(
+            smart_ids(
+                &lib,
+                one_rule(SmartRule::Date {
+                    field: DateField::Added,
+                    op: DateOp::WithinDays,
+                    days: 1,
+                })
+            ),
+            all
+        );
+    }
+
+    #[test]
+    fn smart_playlists_count_only_qualified_plays() {
+        let (lib, _path, [heard, skipped, _]) = a_smart_library();
+        for (id, qualified, at) in [(heard, true, 100), (skipped, false, 200)] {
+            lib.record_play(
+                &models::NewPlay {
+                    track_id: Some(id),
+                    ..a_play_at(qualified, at)
+                },
+                &[],
+            )
+            .unwrap();
+        }
+        let played = SmartRules {
+            sort: SmartSort::LastPlayed,
+            ..one_rule(SmartRule::Number {
+                field: NumberField::Plays,
+                op: NumberOp::AtLeast,
+                value: 1,
+            })
+        };
+        assert_eq!(smart_ids(&lib, played), [heard]);
+    }
+
+    #[test]
+    fn smart_playlists_match_heard_genres_only_when_the_genres_screen_shows_them() {
+        let (lib, _path, [tagged, heard, faint]) = a_smart_library();
+        lib.set_track_genres(tagged, &["Rock".into()]).unwrap();
+        let analysis = |item_id, score| TrackAnalysis {
+            item_id,
+            vector: vec![1.0],
+            styles: vec![],
+            genres: vec![(7, score)],
+        };
+        lib.save_embeddings("v1", &[analysis(heard, 0.9), analysis(faint, 0.1)])
+            .unwrap();
+        let sound = SoundGenres {
+            names: &[(7, "Rock")],
+            min_score: 0.2,
+            min_tracks: 1,
+        };
+        let rock = || text_is(TextField::Genre, "Rock");
+        assert_eq!(smart_ids(&lib, rock()), [tagged]);
+        assert_eq!(smart_ids_heard(&lib, rock(), Some(&sound)), [tagged, heard]);
+    }
+
+    #[test]
+    fn a_smart_playlist_can_be_renamed_and_deleted_but_not_edited_by_hand() {
+        let (lib, path, [a, b, _]) = a_smart_library();
+        let own = lib.create_playlist("Own").unwrap();
+        let smart = lib
+            .create_smart_playlist("Smart", &text_is(TextField::Title, "pneuma"))
+            .unwrap();
+
+        assert_eq!(lib.add_tracks_to_playlist(smart, &[a, b]).unwrap(), 0);
+        lib.remove_track_from_playlist(smart, a).unwrap();
+        lib.move_track_in_playlist(smart, 0, 1).unwrap();
+        assert_eq!(count_rows(&path, "SELECT COUNT(*) FROM playlist_tracks"), 0);
+        assert_eq!(
+            lib.smart_playlist_tracks(smart, None)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        lib.rename_playlist(smart, "Renamed").unwrap();
+        let listed = lib.playlists().unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|p| (p.name.as_str(), p.smart, p.takes_tracks()))
+                .collect::<Vec<_>>(),
+            [("Own", false, true), ("Renamed", true, false)]
+        );
+
+        assert!(lib.is_smart_playlist(smart).unwrap());
+        assert!(!lib.is_smart_playlist(own).unwrap());
+        assert_eq!(lib.smart_playlist_tracks(own, None).unwrap(), None);
+        assert!(!lib.set_smart_rules(own, &SmartRules::default()).unwrap());
+        assert_eq!(lib.smart_rules(own).unwrap(), None);
+
+        lib.delete_playlist(smart).unwrap();
+        let reused = lib.create_playlist("Next").unwrap();
+        assert_eq!(reused, smart, "playlist ids are reused");
+        assert!(!lib.is_smart_playlist(reused).unwrap());
+    }
+
+    #[test]
+    fn smart_rules_can_be_replaced_and_survive_a_reopen() {
+        let (lib, path, [_, b, _]) = a_smart_library();
+        let id = lib
+            .create_smart_playlist("Smart", &SmartRules::default())
+            .unwrap();
+        let rules = text_is(TextField::Title, "Invincible");
+        assert!(lib.set_smart_rules(id, &rules).unwrap());
+        drop(lib);
+
+        let lib = SqliteLibrary::open_at(&path).unwrap();
+        assert_eq!(lib.smart_rules(id).unwrap(), Some(rules));
+        let tracks = lib.smart_playlist_tracks(id, None).unwrap().unwrap();
+        assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [b]);
+        assert_eq!(
+            user_version(&path),
+            migrations::MIGRATIONS.last().unwrap().0 as i64
+        );
+    }
+
+    #[test]
+    fn unreadable_smart_rules_fail_that_playlist_alone_and_keep_it_read_only() {
+        let (lib, path, [a, ..]) = a_smart_library();
+        let broken = lib
+            .create_smart_playlist("Broken", &SmartRules::default())
+            .unwrap();
+        let fine = lib
+            .create_smart_playlist("Fine", &SmartRules::default())
+            .unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                r#"UPDATE smart_playlists SET rules = '{"rules":[{"mood":"calm"}]}' WHERE playlist_id = ?1"#,
+                [broken],
+            )
+            .unwrap();
+        assert!(lib.smart_playlist_tracks(broken, None).is_err());
+        assert_eq!(
+            lib.smart_playlist_counts(None).unwrap(),
+            HashMap::from([(fine, 3)])
+        );
+        assert_eq!(lib.add_tracks_to_playlist(broken, &[a]).unwrap(), 0);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::models::{
     ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track,
     TrackAnalysis, TrackListing,
 };
+use crate::smart_playlists::SmartRules;
 
 /// A batched, single-transaction sink for a full rescan. Implementations own a
 /// dedicated DB connection (separate from the repository's read connection) so
@@ -164,6 +165,21 @@ pub trait LibraryRepository: Send + Sync {
         remove: &[String],
     ) -> Result<FilePlaylistChanges>;
     fn clear_file_playlists(&self) -> Result<bool>;
+
+    fn create_smart_playlist(&self, name: &str, rules: &SmartRules) -> Result<i64>;
+    fn is_smart_playlist(&self, playlist_id: i64) -> Result<bool>;
+    /// `None` for a playlist that is not smart.
+    fn smart_rules(&self, playlist_id: i64) -> Result<Option<SmartRules>>;
+    /// `false` when the playlist is not smart, which leaves it as it was.
+    fn set_smart_rules(&self, playlist_id: i64, rules: &SmartRules) -> Result<bool>;
+    /// The tracks the rules pick now, or `None` for a playlist that is not smart.
+    fn smart_playlist_tracks(
+        &self,
+        playlist_id: i64,
+        sound: Option<&SoundGenres>,
+    ) -> Result<Option<Vec<Track>>>;
+    /// How many tracks each smart playlist picks now. `playlists` leaves their count at 0.
+    fn smart_playlist_counts(&self, sound: Option<&SoundGenres>) -> Result<HashMap<i64, i64>>;
 
     fn lyrics_variants(&self, track_id: i64) -> Result<Vec<StoredLyrics>>;
     fn upsert_lyrics(&self, track_id: i64, text: &str, source: &str, not_found: bool)

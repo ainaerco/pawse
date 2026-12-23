@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::{tooltip::Tooltip, v_flex};
 use music_library::{LibraryRepository, SoundGenres};
 
+use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::theme_colors::Colors;
 
@@ -33,11 +34,22 @@ pub fn shown(cx: &App) -> bool {
 }
 
 pub fn filter(cx: &App) -> Option<SoundGenres<'static>> {
-    shown(cx).then(|| SoundGenres {
+    shown(cx).then(heard)
+}
+
+/// Tells the library whether smart playlists match heard genres.
+pub fn publish_shown(cx: &App) {
+    if let Some(services) = cx.try_global::<Services>() {
+        services.library.set_sound_genres(shown(cx));
+    }
+}
+
+pub fn heard() -> SoundGenres<'static> {
+    SoundGenres {
         names: NAMES.as_slice(),
         min_score: TRACK_MIN,
         min_tracks: MIN_TRACKS,
-    })
+    }
 }
 
 pub fn albums(

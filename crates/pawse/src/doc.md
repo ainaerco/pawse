@@ -400,6 +400,10 @@ Integrations:
   and a new playlist with the old id would take the queue over on its first edit. Mix and
   continuation set `Unknown`: a playlist-backed queue is rebuilt on every edit and would
   lose them.
+- A smart playlist sets `Unknown`: it plays as a snapshot, since a queue that followed
+  "not played lately" would lose each track as it is heard. The web remote sends a row of
+  the list it loaded earlier; one the rules no longer pick plays first
+  (`keep_tapped_track`).
 - After a rescan (`CatalogChanged`) entries are re-matched by (path, cue offset), not id
   (`remap_to_fresh_tracks`); the current track survives a vanished file, an empty result
   is ignored. Likes are patched in place in both orders.
@@ -1004,7 +1008,7 @@ Integrations:
   become library items through their bindings (`items_by_remote_key`), so a song that is
   also a local file is that file's item and plays from disk.
 - A server playlist or a playlist file goes into the oldest own playlist of the same name
-  (never a folder playlist), or a new one, through `copy_into_playlists` and
+  (never a folder or a smart playlist), or a new one, through `copy_into_playlists` and
   `add_tracks_to_playlist`, which only appends what is missing: re-importing
   adds new server tracks and anything removed locally, never removes or reorders. Equal
   names (two discs' `.m3u`) land in one playlist; a repeated track is kept once.
@@ -1035,6 +1039,14 @@ Integrations:
   the report, `NoPlaylists` when the picked folders hold no playlist file, or `Failed`
   when no file or picked folder could be read, or the database failed. A subfolder that
   cannot be listed is logged and skipped.
+
+## Smart playlists
+
+What the rules mean: `music_library/src/doc.md`, "Smart playlists". `LibraryService` and
+`LibraryAccess` read every playlist through `playlist_tracks` and `listed_playlists`, which
+pick a smart one's tracks and fill in its count; `repo().tracks_for_playlist` alone finds
+it empty. `set_sound_genres` follows `similar_tracks::genres::shown`, so genre rules match
+what the Genres screen shows. There is no editor yet: nothing in the app creates one.
 
 ## Folder playlists (`playlist_files::sync_folder`)
 

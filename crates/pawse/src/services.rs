@@ -111,6 +111,7 @@ impl Services {
                 settings.lyrics_from_internet(),
                 settings.lyrics_prefer_web(),
             );
+            library.set_sound_genres(crate::similar_tracks::genres::shown(cx));
         }
         let executor = cx.background_executor().clone();
         let normalization = crate::normalization::Normalization::new(
@@ -381,12 +382,7 @@ fn detach_queue_from_gone_playlist(cx: &mut App) {
     else {
         return;
     };
-    if services
-        .library
-        .playlists()
-        .iter()
-        .any(|playlist| playlist.id == playlist_id)
-    {
+    if services.library.has_playlist(playlist_id) {
         return;
     }
     services
@@ -700,14 +696,25 @@ fn apply_remote_command(cx: &mut App, command: pawse_remote::Command) {
             playlist_id,
             track_id,
         } => {
-            let tracks = library(cx).tracks_for_playlist(playlist_id);
-            play_from(cx, tracks, track_id, QueueSource::Playlist(playlist_id));
+            let library = library(cx);
+            let mut tracks = library.tracks_for_playlist(playlist_id);
+            let source = if library.is_smart_playlist(playlist_id) {
+                keep_tapped_track(&mut tracks, track_id, |id| library.track(id));
+                QueueSource::Unknown
+            } else {
+                QueueSource::Playlist(playlist_id)
+            };
+            play_from(cx, tracks, track_id, source);
         }
         pawse_remote::Command::QueuePlaylistTrack {
             playlist_id,
             track_id,
         } => {
-            let tracks = library(cx).tracks_for_playlist(playlist_id);
+            let library = library(cx);
+            let mut tracks = library.tracks_for_playlist(playlist_id);
+            if library.is_smart_playlist(playlist_id) {
+                keep_tapped_track(&mut tracks, track_id, |id| library.track(id));
+            }
             queue_one(cx, tracks, track_id);
         }
         pawse_remote::Command::QueuePlaylist { playlist_id } => {
@@ -785,6 +792,20 @@ fn play_from(cx: &mut App, tracks: Vec<Track>, track_id: i64, source: QueueSourc
     };
     let tracks: Vec<Rc<Track>> = tracks.into_iter().map(Rc::new).collect();
     crate::track_list::replace_queue_and_play(tracks, index, source, cx);
+}
+
+/// A remote taps a row of the list it loaded earlier, and a play since then can have
+/// taken the track out of a smart playlist: it goes first, before what the rules pick now.
+fn keep_tapped_track(
+    tracks: &mut Vec<Track>,
+    track_id: i64,
+    find: impl FnOnce(i64) -> Option<Track>,
+) {
+    if !tracks.iter().any(|t| t.id == track_id)
+        && let Some(track) = find(track_id)
+    {
+        tracks.insert(0, track);
+    }
 }
 
 fn queue_one(cx: &mut App, tracks: Vec<Track>, track_id: i64) {
@@ -1241,4 +1262,40 @@ fn maybe_prefetch_next_track(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64) -> Track {
+        Track {
+            id,
+            path: format!("/m/{id}.flac"),
+            title: id.to_string(),
+            album_id: None,
+            track_number: None,
+            disc_number: 1,
+            duration_ms: None,
+            year: None,
+            cover_art_id: None,
+            start_offset_ms: 0,
+            liked: false,
+            bitrate: None,
+            is_cue: false,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn a_tapped_track_the_rules_no_longer_pick_still_plays_first() {
+        let tapped = |id, found: Option<Track>| {
+            let mut tracks = vec![track(1), track(2)];
+            keep_tapped_track(&mut tracks, id, |_| found);
+            tracks.iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(tapped(2, Some(track(2))), [1, 2]);
+        assert_eq!(tapped(3, Some(track(3))), [3, 1, 2]);
+        assert_eq!(tapped(3, None), [1, 2]);
+    }
 }

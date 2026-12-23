@@ -9,7 +9,7 @@ use crate::library_views::artists_view::{ArtistSelectedEvent, ArtistsView};
 use crate::library_views::genres_view::{GenreSelectedEvent, GenresView};
 use crate::library_views::grouped_tracks_view::GroupedTracksView;
 use crate::library_views::liked_view::LikedView;
-use crate::library_views::playlist_tracks_view::PlaylistTracksView;
+use crate::library_views::playlist_tracks_view::{PlaylistTracksView, TrackListKind};
 use crate::library_views::playlists_view::{
     AllTracksSelectedEvent, PlaylistSelectedEvent, PlaylistsView,
 };
@@ -17,7 +17,6 @@ use crate::library_views::tracks_view::TracksView;
 use crate::library_views::view_menu::ViewMenuTab;
 use crate::localization::tr;
 use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
-use crate::playback_queue::QueueSource;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use music_library::ArtistGrouping;
@@ -276,6 +275,7 @@ impl LibraryView {
             let query = self.root_query.clone();
             self.apply_search(&query, cx);
         }
+        self.recount_smart_playlists(cx);
         cx.emit(LibraryViewEvent::StateChanged);
         cx.notify();
     }
@@ -334,6 +334,13 @@ impl LibraryView {
         if self.stack.len() > 1 {
             self.stack.pop();
             self.stack_changed(cx);
+        }
+    }
+
+    fn recount_smart_playlists(&self, cx: &mut Context<Self>) {
+        if self.current_tab() == Some(LibraryRootTab::Playlists) {
+            self.playlists_view
+                .update(cx, |view, cx| view.recount_smart(cx));
         }
     }
 
@@ -490,8 +497,7 @@ impl LibraryView {
         let view = cx.new(|cx| {
             PlaylistTracksView::new(
                 playlist.name.clone().into(),
-                QueueSource::Playlist(playlist.id),
-                playlist.file_path.is_none(),
+                TrackListKind::of(&playlist),
                 window,
                 cx,
             )
@@ -508,8 +514,7 @@ impl LibraryView {
         let view = cx.new(|cx| {
             PlaylistTracksView::new(
                 tr().all_tracks.clone(),
-                QueueSource::AllTracks,
-                false,
+                TrackListKind::AllTracks,
                 window,
                 cx,
             )

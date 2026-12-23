@@ -71,10 +71,58 @@ enum Item {
     Track(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackListKind {
+    AllTracks,
+    Own(i64),
+    Folder(i64),
+    Smart(i64),
+}
+
+impl TrackListKind {
+    pub fn of(playlist: &music_library::PlaylistSummary) -> Self {
+        if playlist.smart {
+            Self::Smart(playlist.id)
+        } else if playlist.file_path.is_some() {
+            Self::Folder(playlist.id)
+        } else {
+            Self::Own(playlist.id)
+        }
+    }
+
+    fn playlist_id(self) -> Option<i64> {
+        match self {
+            Self::AllTracks => None,
+            Self::Own(id) | Self::Folder(id) | Self::Smart(id) => Some(id),
+        }
+    }
+
+    /// The playlist whose tracks can be reordered and removed here.
+    fn editable_id(self) -> Option<i64> {
+        match self {
+            Self::Own(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn exportable(self) -> bool {
+        matches!(self, Self::Own(_) | Self::Smart(_))
+    }
+
+    /// A smart playlist plays as a snapshot: a queue that followed it would lose tracks
+    /// as they are heard.
+    fn queue_source(self) -> QueueSource {
+        match self {
+            Self::AllTracks => QueueSource::AllTracks,
+            Self::Own(id) | Self::Folder(id) => QueueSource::Playlist(id),
+            Self::Smart(_) => QueueSource::Unknown,
+        }
+    }
+}
+
 pub struct PlaylistTracksView {
     name: SharedString,
-    source: QueueSource,
-    editable: bool,
+    kind: TrackListKind,
     tracks_all: Vec<Rc<music_library::Track>>,
     row_data: Vec<CoverTrackRow>,
     names: TrackNames,
@@ -98,8 +146,7 @@ pub struct PlaylistTracksView {
 impl PlaylistTracksView {
     pub fn new(
         name: SharedString,
-        source: QueueSource,
-        editable: bool,
+        kind: TrackListKind,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -108,7 +155,7 @@ impl PlaylistTracksView {
         let library_event_bus = services.library_event_bus.clone();
         let engine_event_bus = services.engine_event_bus.clone();
 
-        let tracks_all = load_tracks(source, &library);
+        let tracks_all = load_tracks(kind, &library);
         let names = TrackNames::load(&library, &tracks_all);
         let haystacks = build_haystacks(&tracks_all, &names.artists);
         let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
@@ -126,7 +173,7 @@ impl PlaylistTracksView {
             &library_event_bus,
             move |this, _, event: &LibraryEvent, cx| match event {
                 LibraryEvent::PlaylistTracksChanged { playlist_id: pid }
-                    if source == QueueSource::Playlist(*pid) =>
+                    if kind.playlist_id() == Some(*pid) =>
                 {
                     this.reload_tracks(cx);
                 }
@@ -210,8 +257,7 @@ impl PlaylistTracksView {
 
         let mut this = Self {
             name,
-            source,
-            editable,
+            kind,
             unavailable: unavailable_label(&tracks_all, prefs.unavailable),
             tracks_all,
             row_data: Vec::new(),
@@ -237,7 +283,7 @@ impl PlaylistTracksView {
 
     fn reload_tracks(&mut self, cx: &mut Context<Self>) {
         let library = cx.global::<Services>().library.clone();
-        self.tracks_all = load_tracks(self.source, &library);
+        self.tracks_all = load_tracks(self.kind, &library);
         self.names = TrackNames::load(&library, &self.tracks_all);
         self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
         self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
@@ -356,9 +402,7 @@ impl Render for PlaylistTracksView {
         }
 
         let p = PlaylistTrackRowParams {
-            source: self.source,
-            editable: self.editable,
-            exportable: self.editable && matches!(self.source, QueueSource::Playlist(_)),
+            kind: self.kind,
             border,
             list_hover,
             muted,
@@ -400,7 +444,7 @@ impl Render for PlaylistTracksView {
                                     .children(view.unavailable.clone().map(|label| {
                                         div().text_sm().text_color(muted_fg).child(label)
                                     }))
-                                    .when(p.exportable, |header| {
+                                    .when(p.kind.exportable(), |header| {
                                         header.child(div().flex_1()).child(export_button(cx))
                                     })
                                     .into_any_element(),
@@ -433,19 +477,16 @@ fn export_button(cx: &mut Context<PlaylistTracksView>) -> Button {
         }))
 }
 
-fn load_tracks(source: QueueSource, library: &LibraryService) -> Vec<Rc<music_library::Track>> {
-    let tracks = match source {
-        QueueSource::AllTracks => library.all_tracks(),
-        QueueSource::Playlist(id) => library.tracks_for_playlist(id),
-        QueueSource::Unknown => Vec::new(),
+fn load_tracks(kind: TrackListKind, library: &LibraryService) -> Vec<Rc<music_library::Track>> {
+    let tracks = match kind.playlist_id() {
+        Some(id) => library.tracks_for_playlist(id),
+        None => library.all_tracks(),
     };
     tracks.into_iter().map(Rc::new).collect()
 }
 
 struct PlaylistTrackRowParams {
-    source: QueueSource,
-    editable: bool,
-    exportable: bool,
+    kind: TrackListKind,
     border: gpui::Hsla,
     list_hover: gpui::Hsla,
     muted: gpui::Hsla,
@@ -470,10 +511,7 @@ fn playlist_track_row(
     let available = row.base.available;
     let is_playing = view.is_playing;
     let track_for_queue = view.tracks_all[row.track_all_ix].clone();
-    let remove_playlist_id = match p.source {
-        QueueSource::Playlist(id) if p.editable => Some(id),
-        _ => None,
-    };
+    let remove_playlist_id = p.kind.editable_id();
     let can_reorder = remove_playlist_id.is_some() && view.filter.is_empty();
     let drag_title = row.base.title.clone();
 
@@ -537,7 +575,7 @@ fn playlist_track_row(
             crate::track_list::play_replacing_queue(
                 this.tracks_all.clone(),
                 track_all_ix,
-                this.source,
+                this.kind.queue_source(),
                 window,
                 cx,
             );
@@ -578,4 +616,36 @@ fn playlist_track_row(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::own(None, false, Some(7), true, QueueSource::Playlist(7))]
+    #[case::folder(Some("/m/a.m3u"), false, None, false, QueueSource::Playlist(7))]
+    #[case::smart(None, true, None, true, QueueSource::Unknown)]
+    fn a_playlist_page_offers_what_its_kind_allows(
+        #[case] file_path: Option<&str>,
+        #[case] smart: bool,
+        #[case] editable_id: Option<i64>,
+        #[case] exportable: bool,
+        #[case] queue_source: QueueSource,
+    ) {
+        let kind = TrackListKind::of(&music_library::PlaylistSummary {
+            id: 7,
+            name: "Mix".into(),
+            created_at: 0,
+            track_count: 0,
+            file_path: file_path.map(str::to_string),
+            smart,
+        });
+        assert_eq!(kind.playlist_id(), Some(7));
+        assert_eq!(kind.editable_id(), editable_id);
+        assert_eq!(kind.exportable(), exportable);
+        assert_eq!(kind.queue_source(), queue_source);
+    }
 }
