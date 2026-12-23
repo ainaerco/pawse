@@ -1220,7 +1220,7 @@ keeps the Artists tab's bounded photo stores.
 - `home` and `history` serve the desktop's Home and History by the same rules
   (`library_views/listening.rs`). `AlbumSearchCache` keeps the albums' search text between
   searches; `CatalogChanged` drops it (`forget_album_search`) before `library_rev` moves, so
-  a browser that reloads never meets the old text. Without a search the shelves are read
+  a browser that reloads never meets the old text. A failed read is not kept. Without a search the shelves are read
   only as far as they show. `HomeShelf::days` carries the 90 days, so the browser has no
   copy of the number.
 - `PlayerState.history_rev` bumps on `HistoryChanged` and on a server sync that only moved

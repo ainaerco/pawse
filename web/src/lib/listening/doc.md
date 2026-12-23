@@ -20,6 +20,8 @@ makes (`crates/pawse/src/library_views/doc.md`, "Home and History"), the endpoin
   connection, `library_rev` (likes, catalog), `history_rev` (saved plays, moved added
   dates), the search, the history's limit. It waits for a socket's first state, as the
   lyrics feed does, since that state brings the revisions.
+- A refresh that fails keeps the page on screen and is tried again when the key next changes
+  or the page is next shown. The error screen is for a page or a search with nothing to show.
 - `shown` is the search the data on screen answers. The scroll goes to the top when it
   changes, not on each key, and stays put on every other reload.
 - History asks for 200 plays, and "Show more" doubles that up to the app's own limit. It

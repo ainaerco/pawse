@@ -454,7 +454,7 @@
     <div class={`min-h-0 flex-1 flex-col ${desktopLyrics ? "hidden" : "flex"}`}>
     <div class="flex items-center overflow-x-auto px-1.5 py-3 [scrollbar-width:none]">
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "queue" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("queue")}
@@ -462,7 +462,7 @@
         Queue
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "home" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("home")}
@@ -470,7 +470,7 @@
         Home
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "albums" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("albums")}
@@ -478,7 +478,7 @@
         Albums
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "artists" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("artists")}
@@ -486,7 +486,7 @@
         Artists
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "playlists" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("playlists")}
@@ -494,7 +494,7 @@
         Playlists
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "liked" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
         onclick={() => selectTab("liked")}

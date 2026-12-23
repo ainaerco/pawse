@@ -7,6 +7,7 @@ const TYPING_PAUSE_MS = 200;
  * catalog, the search or the connection change. */
 export class LivePage<T> {
   data = $state.raw<T | null>(null);
+  /** There is nothing to show for the search. A failed refresh keeps the page it had. */
   error = $state(false);
   /** The search `data` answers; `search` runs ahead of it while typing. */
   shown = $state("");
@@ -59,7 +60,9 @@ export class LivePage<T> {
       this.data = data;
       this.error = false;
     } catch {
-      if (seq === this.#seq) this.error = true;
+      if (seq !== this.#seq) return;
+      this.#key = "";
+      this.error = this.data === null || query !== this.shown;
     }
   }
 }

@@ -239,7 +239,7 @@ impl AlbumSearchCache {
     /// read again by the next search.
     fn get(
         &self,
-        read: impl FnOnce() -> Vec<music_library::AlbumSearchEntry>,
+        read: impl FnOnce() -> anyhow::Result<Vec<music_library::AlbumSearchEntry>>,
     ) -> Arc<Vec<music_library::AlbumSearchEntry>> {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let mut cached = self.entries.lock().unwrap();
@@ -248,7 +248,13 @@ impl AlbumSearchCache {
         {
             return entries.clone();
         }
-        let entries = Arc::new(read());
+        let entries = match read() {
+            Ok(entries) => Arc::new(entries),
+            Err(e) => {
+                log::error!("album_search_entries: {e}");
+                return Arc::default();
+            }
+        };
         *cached = Some((epoch, entries.clone()));
         entries
     }
@@ -453,7 +459,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
         let scores = (!search.is_empty()).then(|| {
             let entries = self
                 .album_search
-                .get(|| self.repo.album_search_entries().unwrap_or_default());
+                .get(|| Ok(self.repo.album_search_entries()?));
             listening::album_scores(&mut Matcher::new(Config::DEFAULT), search, &entries)
         });
         let limit = match scores {
@@ -4203,6 +4209,18 @@ mod tests {
         assert!(access.album_detail(older.max(newer) + 1).is_none());
 
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_failed_read_of_the_album_search_text_is_not_kept() {
+        let cache = AlbumSearchCache::default();
+        assert!(cache.get(|| anyhow::bail!("busy")).is_empty());
+        let entry = music_library::AlbumSearchEntry {
+            album_id: 1,
+            haystack: "Zebra".into(),
+        };
+        assert_eq!(cache.get(|| Ok(vec![entry])).len(), 1);
+        assert_eq!(cache.get(|| panic!("read twice")).len(), 1);
     }
 
     #[test]
