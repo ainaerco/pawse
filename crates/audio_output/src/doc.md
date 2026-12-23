@@ -22,10 +22,10 @@ picker and settings (`pawse/src/doc.md`), the per-platform exclusive paths
   (`pactl`) and the `PIPEWIRE_NODE` pin.
 - `default_watch.rs` — flag set when the system default output changes.
 - `ring_buffer.rs` — `AudioRingBuffer`, the SPSC f32 buffer between engine and callback;
-  `with_tap` feeds every `pop_slice` to a `SignalTap`. `write_samples_blocking` converts
+  `with_tap` gives a `SignalTap` what is written and tells it what `pop_slice` takes. `write_samples_blocking` converts
   into one reused producer-side scratch (F32 goes in as is): a write into a full buffer
   is partial, so the engine writes the rest of a batch several times.
-- `tap.rs` — `SignalTap`, the lock-free mono copy of what the device plays, for the
+- `tap.rs` — `SignalTap`, the lock-free mono copy of what is queued and played, for the
   spectrum.
 - `bit_perfect.rs` — `BitPerfectStatus` / `BitPerfectIssue`, `UNITY_VOLUME_TOLERANCE`.
 - `thread_priority.rs` — `RenderThreadPriority`, `boost_decoder_thread`.
@@ -221,22 +221,29 @@ by: always on Linux, the setting on macOS, never on Windows.
 
 - `Output` owns one `SignalTap` for its whole life; every ring it builds (`Output::ring`,
   all stream swaps, shared and exclusive) is `with_tap` and sets the tap's rate and
-  channels. The tap sees samples as the callback pops them, before fade and volume, so the
+  channels. The tap sees samples as they enter the ring, before fade and volume, so the
   spectrum shows the file's level whatever the slider says and exclusive paths stay
   untouched. The equalizer runs before the ring, so the tap shows the equalized signal. A frozen or silenced callback pops nothing, so a pause reads as silence.
-- `push` runs on the real-time thread: nothing unless `set_active(true)`, then a mono mix
-  into a 2^18-frame ring of `AtomicU32` (f32 bits) and three atomic stores. No locks, no
-  allocation, no `unsafe`; a torn read only blurs one frame of a picture.
-- Timing: each push records when its first frame is heard (`now + latency`); `read` returns
-  the window that ends at the frame being heard now, so the picture follows the sound, not
-  the callback. More than 60 ms past the last pushed frame means nothing is playing and
-  `read` returns `None`. The ring holds the longest latency (AirPlay's 2 s) plus a window.
+- `queue` runs on the thread that fills the ring: a mono mix into a 2^18-frame ring of
+  `AtomicU32` (f32 bits), only while `set_active(true)`; the position counts always, so a
+  tap activated mid-track is in step. `play` runs on the real-time thread: three atomic
+  stores. No locks, no allocation, no `unsafe`; a torn read only blurs one frame of a
+  picture. `push` is both at once, for AirPlay, whose 2 s latency is look-ahead enough.
+- A `clear` or a new ring calls `drop_queued`: what was queued and not played is forgotten,
+  and the next samples follow the last played one. A callback mid-pop at that moment would
+  leave the positions apart, so the ring calls `realign` before each write.
+- Timing: each `play` records when its first frame is heard (`now + latency`); `read` returns
+  the window that ends `ahead` frames past the one being heard now, or at the newest queued
+  one (`Heard::ahead` says which), so the picture follows the sound, not the callback. The
+  ring's 128 ms cover the half window (at most 93 ms at 44.1 kHz and up) the spectrum asks
+  for. More than 60 ms past the last played frame means nothing is playing and `read`
+  returns `None`, whatever is queued. The tap holds the longest latency (AirPlay's 2 s) plus a window.
 - `flush` marks everything written so far as never heard (`read` returns `None` until the
   frames after it are). Only AirPlay calls it, where a seek or pause drops the receiver's
   buffer; a local `clear` keeps what the device already holds, so it does not flush.
 - Latency: `Output::refresh_tap_latency` (the UI calls it) reads the device's latency,
   safety offset, buffer size and stream latency on macOS (`exclusive/macos/latency.rs`);
-  elsewhere it stays 0, so the picture leads by about one period and Bluetooth delay is
+  elsewhere it stays 0, so the picture leads by the device's delay and Bluetooth is
   not compensated.
 
 ## Bit-perfect status

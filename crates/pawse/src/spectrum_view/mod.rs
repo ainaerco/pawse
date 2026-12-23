@@ -233,7 +233,11 @@ impl SpectrumView {
     }
 
     fn refresh_legend(&mut self) {
-        let fft = spectrum::window_len(if self.rate > 0 { self.rate } else { 44_100 });
+        let rate = if self.rate > 0 { self.rate } else { 44_100 };
+        let (longest, shortest) = (
+            spectrum::window_len(rate),
+            spectrum::shortest_window_len(rate),
+        );
         let fraction = (1. / self.settings.smoothing_octaves).round() as u32;
         let tilt = self.settings.tilt_db_per_octave;
         let tilt = if tilt > 0. {
@@ -241,7 +245,8 @@ impl SpectrumView {
         } else {
             "tilt off".to_string()
         };
-        self.legend = format!("FFT {fft} · 1/{fraction} oct · {tilt} · zones dBFS RMS").into();
+        self.legend =
+            format!("FFT {longest}–{shortest} · 1/{fraction} oct · {tilt} · zones dBFS RMS").into();
     }
 
     fn sync_tap(&mut self, cx: &mut Context<Self>) {
@@ -293,10 +298,14 @@ impl SpectrumView {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
         self.last_tick = now;
-        let rate = self.tap.as_ref().and_then(|tap| {
+        let heard = self.tap.as_ref().and_then(|tap| {
             let rate = tap.sample_rate();
-            tap.read(self.analyzer.signal_tail_mut(rate))
+            tap.read(
+                self.analyzer.signal_tail_mut(rate),
+                spectrum::window_len(rate) / 2,
+            )
         });
+        let rate = heard.map(|heard| heard.rate);
         if rate.is_none() && self.analyzer.is_settled(paint::shows_detail(self.style)) {
             self.idle = true;
             return IDLE_POLL;
@@ -317,7 +326,8 @@ impl SpectrumView {
             self.rate = rate;
             self.refresh_legend();
         }
-        self.analyzer.update(rate, dt);
+        self.analyzer
+            .update(rate, heard.map_or(0, |heard| heard.ahead), dt);
         if self.style == SpectrumStyle::Analyzer
             && now.duration_since(self.zone_text_at) >= ZONE_TEXT_REFRESH
         {

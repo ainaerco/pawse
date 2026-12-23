@@ -10,6 +10,8 @@ pub const SILENCE_DB: f32 = -200.0;
 
 const MIN_WINDOW: usize = 4_096;
 const WINDOW_SECONDS: f32 = 0.17;
+const TIERS: usize = 3;
+const BINS_PER_BAND: f64 = 6.0;
 const ATTACK_SECONDS: f32 = 0.012;
 const PEAK_HOLD_SECONDS: f32 = 1.4;
 const PEAK_FALL_DB_PER_SECOND: f32 = 14.0;
@@ -79,6 +81,11 @@ pub fn window_len(sample_rate: u32) -> usize {
         .clamp(MIN_WINDOW, MAX_WINDOW)
 }
 
+/// The shortest window: what the treble is analysed with.
+pub fn shortest_window_len(sample_rate: u32) -> usize {
+    window_len(sample_rate) >> (TIERS - 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub smoothing_octaves: f32,
@@ -94,6 +101,13 @@ impl Default for Settings {
             release_seconds: 0.2,
         }
     }
+}
+
+/// The spectrum over one window length.
+struct Tier {
+    transform: Transform,
+    power: Vec<f64>,
+    cumulative: Vec<f64>,
 }
 
 struct Transform {
@@ -133,6 +147,63 @@ fn blackman(n: usize, len: usize) -> f32 {
     (0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos()) as f32
 }
 
+impl Tier {
+    fn new(planner: &mut RealFftPlanner<f32>, len: usize) -> Self {
+        Self {
+            transform: Transform::new(planner, len),
+            power: vec![0.0; len / 2 + 1],
+            cumulative: vec![0.0; len / 2 + 2],
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.transform.window.len()
+    }
+
+    fn analyse(&mut self, signal: &[f32]) -> bool {
+        let len = self.len();
+        let t = &mut self.transform;
+        for ((slot, &sample), &w) in t.input.iter_mut().zip(signal).zip(&t.window) {
+            *slot = sample * w;
+        }
+        if t.fft
+            .process_with_scratch(&mut t.input, &mut t.output, &mut t.scratch)
+            .is_err()
+        {
+            return false;
+        }
+        let norm = 1.0 / (len as f64 * len as f64);
+        for (power, bin) in self.power.iter_mut().zip(&t.output) {
+            let (re, im) = (f64::from(bin.re), f64::from(bin.im));
+            *power = (re * re + im * im) * norm;
+        }
+        self.cumulative[0] = 0.0;
+        for k in 0..self.power.len() {
+            self.cumulative[k + 1] = self.cumulative[k] + self.power[k];
+        }
+        true
+    }
+
+    fn integral(&self, bin: f64) -> f64 {
+        let bins = self.power.len();
+        let x = (bin + 0.5).clamp(0.0, bins as f64);
+        let k = x.floor() as usize;
+        if k >= bins {
+            return self.cumulative[bins];
+        }
+        self.cumulative[k] + (x - k as f64) * self.power[k]
+    }
+
+    fn power_at(&self, bin: f64) -> f64 {
+        let last = self.power.len().saturating_sub(1);
+        let x = bin.clamp(0.0, last as f64);
+        let k = (x.floor() as usize).min(last);
+        let next = (k + 1).min(last);
+        let frac = x - k as f64;
+        self.power[k] * (1.0 - frac) + self.power[next] * frac
+    }
+}
+
 fn to_db(power: f64) -> f32 {
     if power > 0.0 {
         ((10.0 * power.log10()) as f32).max(SILENCE_DB)
@@ -162,10 +233,8 @@ fn approach(current: f64, target: f64, dt: f32, seconds: f32) -> f64 {
 
 pub struct Analyzer {
     planner: RealFftPlanner<f32>,
-    transform: Option<Transform>,
+    tiers: Vec<Tier>,
     signal: Vec<f32>,
-    power: Vec<f64>,
-    cumulative: Vec<f64>,
     bin_hz: f64,
     nyquist: f32,
     settings: Settings,
@@ -187,10 +256,8 @@ impl Analyzer {
     pub fn new() -> Self {
         Self {
             planner: RealFftPlanner::new(),
-            transform: None,
+            tiers: Vec::new(),
             signal: vec![0.0; MAX_WINDOW],
-            power: Vec::new(),
-            cumulative: Vec::new(),
             bin_hz: 1.0,
             nyquist: 0.0,
             settings: Settings::default(),
@@ -270,18 +337,23 @@ impl Analyzer {
         self.zones = [0.0; ZONES.len()];
     }
 
-    pub fn update(&mut self, sample_rate: Option<u32>, dt: f32) {
+    /// Advances the display by `dt` with the signal in the buffer, or towards silence without a
+    /// rate. `ahead` is how many of its last samples are still to be heard; each window is
+    /// centred on the moment being heard as far as they reach.
+    pub fn update(&mut self, sample_rate: Option<u32>, ahead: usize, dt: f32) {
         let dt = dt.clamp(0.0, MAX_STEP_SECONDS);
-        let heard = sample_rate.filter(|&rate| rate > 0 && self.transform(rate));
-        let calibration = self.transform.as_ref().map_or(0.0, |t| t.calibration_db);
-        let window_power = self.transform.as_ref().map_or(1.0, |t| t.window_power);
+        let heard = sample_rate.filter(|&rate| rate > 0 && self.analyse(rate, ahead));
+        let (calibration, window_power) = self.tiers.first().map_or((0.0, 1.0), |tier| {
+            (tier.transform.calibration_db, tier.transform.window_power)
+        });
 
         for (z, zone) in ZONES.iter().enumerate() {
             let power = if heard.is_some() {
                 let high = zone.high.min(self.nyquist);
                 if high > zone.low {
-                    let sum = self.integral(f64::from(high) / self.bin_hz)
-                        - self.integral(f64::from(zone.low) / self.bin_hz);
+                    let tier = &self.tiers[0];
+                    let sum = tier.integral(f64::from(high) / self.bin_hz)
+                        - tier.integral(f64::from(zone.low) / self.bin_hz);
                     4.0 * sum.max(0.0) / window_power
                 } else {
                     0.0
@@ -300,9 +372,9 @@ impl Analyzer {
                 let low = f64::from(hz) / half / self.bin_hz;
                 let high = f64::from(hz) * half / self.bin_hz;
                 let power = if high - low < 1.5 {
-                    self.power_at(f64::from(hz) / self.bin_hz)
+                    self.tiers[0].power_at(f64::from(hz) / self.bin_hz)
                 } else {
-                    (self.integral(high) - self.integral(low)) / (high - low)
+                    self.band_power(low, high)
                 };
                 to_db(power) + calibration + self.tilt[i]
             } else {
@@ -327,59 +399,47 @@ impl Analyzer {
         }
     }
 
-    fn transform(&mut self, sample_rate: u32) -> bool {
+    fn analyse(&mut self, sample_rate: u32, ahead: usize) -> bool {
         let len = window_len(sample_rate);
-        if self.transform.as_ref().map(|t| t.window.len()) != Some(len) {
-            self.transform = Some(Transform::new(&mut self.planner, len));
-            self.power = vec![0.0; len / 2 + 1];
-            self.cumulative = vec![0.0; len / 2 + 2];
+        if self.tiers.first().map(Tier::len) != Some(len) {
+            self.tiers = (0..TIERS)
+                .map(|k| Tier::new(&mut self.planner, len >> k))
+                .collect();
         }
-        let Some(t) = self.transform.as_mut() else {
-            return false;
-        };
-        let tail = &self.signal[MAX_WINDOW - len..];
-        for ((slot, &sample), &w) in t.input.iter_mut().zip(tail).zip(&t.window) {
-            *slot = sample * w;
-        }
-        if t.fft
-            .process_with_scratch(&mut t.input, &mut t.output, &mut t.scratch)
-            .is_err()
-        {
-            return false;
-        }
-        let norm = 1.0 / (len as f64 * len as f64);
-        for (power, bin) in self.power.iter_mut().zip(&t.output) {
-            let (re, im) = (f64::from(bin.re), f64::from(bin.im));
-            *power = (re * re + im * im) * norm;
-        }
-        self.cumulative[0] = 0.0;
-        for k in 0..self.power.len() {
-            self.cumulative[k + 1] = self.cumulative[k] + self.power[k];
+        for tier in &mut self.tiers {
+            let len = tier.len();
+            let end = MAX_WINDOW - ahead.saturating_sub(len / 2).min(MAX_WINDOW - len);
+            if !tier.analyse(&self.signal[end - len..end]) {
+                return false;
+            }
         }
         self.bin_hz = f64::from(sample_rate) / len as f64;
         self.nyquist = sample_rate as f32 / 2.0;
         true
     }
 
-    fn integral(&self, bin: f64) -> f64 {
-        let bins = self.power.len();
-        let x = (bin + 0.5).clamp(0.0, bins as f64);
-        let k = x.floor() as usize;
-        if k >= bins {
-            return self.cumulative[bins];
+    /// Mean power per bin of the longest window over `low..high`, in its bins, from the
+    /// shortest windows that still resolve a band this wide.
+    fn band_power(&self, low: f64, high: f64) -> f64 {
+        let width = high - low;
+        let mean = |k: usize| {
+            let tier = &self.tiers[k];
+            let scale = tier.len() as f64 / self.tiers[0].len() as f64;
+            (tier.integral(high * scale) - tier.integral(low * scale)) / width
+        };
+        let last = self.tiers.len() - 1;
+        let depth = (width / BINS_PER_BAND).log2().clamp(0.0, last as f64);
+        let k = depth as usize;
+        let frac = depth - k as f64;
+        if frac > 0.0 {
+            mean(k) * (1.0 - frac) + mean(k + 1) * frac
+        } else {
+            mean(k)
         }
-        self.cumulative[k] + (x - k as f64) * self.power[k]
-    }
-
-    fn power_at(&self, bin: f64) -> f64 {
-        let last = self.power.len().saturating_sub(1);
-        let x = bin.clamp(0.0, last as f64);
-        let k = (x.floor() as usize).min(last);
-        let next = (k + 1).min(last);
-        let frac = x - k as f64;
-        self.power[k] * (1.0 - frac) + self.power[next] * frac
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing;

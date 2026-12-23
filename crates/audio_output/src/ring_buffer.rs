@@ -36,7 +36,10 @@ impl AudioRingBuffer {
     /// Push samples into the buffer (producer side)
     /// Returns the number of samples actually pushed (may be less if buffer is full)
     pub fn push_slice(&self, samples: &[f32]) -> usize {
-        self.rb.producer().write(samples).unwrap_or(0)
+        self.realign();
+        let written = self.rb.producer().write(samples).unwrap_or(0);
+        self.queued(&samples[..written]);
+        written
     }
 
     pub fn write_samples_blocking(&self, samples: &AudioSamples) -> usize {
@@ -49,12 +52,17 @@ impl AudioRingBuffer {
     }
 
     pub fn write_slice_blocking(&self, samples: &[f32]) -> usize {
+        self.realign();
         let result = self
             .rb
             .producer()
             .write_blocking_timeout(samples, std::time::Duration::from_millis(10));
         match result {
-            Ok(count) => count.unwrap_or_default(),
+            Ok(count) => {
+                let written = count.unwrap_or_default();
+                self.queued(&samples[..written]);
+                written
+            }
             Err(RbError::TimedOut) => 0,
             Err(_) => {
                 if !self.unexpected_error_logged.swap(true, Ordering::Relaxed) {
@@ -72,7 +80,7 @@ impl AudioRingBuffer {
     pub fn pop_slice(&self, dest: &mut [f32]) -> usize {
         let read = self.rb.consumer().read(dest).unwrap_or(0);
         if let Some(tap) = &self.tap {
-            tap.push(&dest[..read]);
+            tap.play(read);
         }
         read
     }
@@ -80,6 +88,21 @@ impl AudioRingBuffer {
     /// Clear all samples from the buffer
     pub fn clear(&self) {
         self.rb.clear();
+        if let Some(tap) = &self.tap {
+            tap.drop_queued();
+        }
+    }
+
+    fn realign(&self) {
+        if let Some(tap) = &self.tap {
+            tap.realign();
+        }
+    }
+
+    fn queued(&self, samples: &[f32]) {
+        if let Some(tap) = &self.tap {
+            tap.queue(samples);
+        }
     }
 
     /// Returns the number of samples currently in the buffer
@@ -101,6 +124,27 @@ impl AudioRingBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tap_sees_queued_samples_before_they_are_played() {
+        let tap = Arc::new(SignalTap::new());
+        tap.set_format(1_000, 2);
+        tap.set_active(true);
+        let rb = AudioRingBuffer::with_tap(200, tap.clone());
+        rb.push_slice(&[1.0; 100]);
+        rb.write_slice_blocking(&[2.0; 100]);
+        let mut dest = [0.0; 100];
+        rb.pop_slice(&mut dest);
+        rb.pop_slice(&mut dest[..2]);
+        let mut out = [0.0; 60];
+        assert!(tap.read(&mut out, 40).unwrap().ahead >= 40);
+        assert_eq!(out[20..], [2.0; 40]);
+        rb.clear();
+        rb.push_slice(&[3.0; 20]);
+        rb.pop_slice(&mut dest[..2]);
+        tap.read(&mut out, 40).unwrap();
+        assert_eq!(out[50..], [3.0; 10]);
+    }
 
     #[test]
     fn test_ring_buffer_push_pop() {
