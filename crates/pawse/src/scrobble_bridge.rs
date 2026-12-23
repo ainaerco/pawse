@@ -487,12 +487,14 @@ fn commit_play(st: &mut BridgeState, now: Instant, commit: Commit) {
     };
     let events = st.events.clone();
     st.executor
-        .spawn(async move {
-            if deliver(&handle, play).is_some() {
-                let _ = events.send(LibraryEvent::HistoryChanged);
-            }
-        })
+        .spawn(async move { deliver_and_announce(&handle, play, &events) })
         .detach();
+}
+
+fn deliver_and_announce(handle: &ScrobbleHandle, play: Play, events: &flume::Sender<LibraryEvent>) {
+    if deliver(handle, play).is_some() {
+        let _ = events.send(LibraryEvent::HistoryChanged);
+    }
 }
 
 fn commit_play_blocking(st: &mut BridgeState, now: Instant) -> Option<Task<()>> {
@@ -845,6 +847,32 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         (Arc::new(SqliteLibrary::open_at(&path).unwrap()), path)
+    }
+
+    #[test]
+    fn a_play_is_stored_and_announced_with_no_scrobbling_service() {
+        let (repo, path) = repo();
+        let (status_tx, _status_rx) = flume::unbounded();
+        let handle = ScrobbleHandle::spawn(
+            Arc::new(LibraryScrobbleStore::new(repo.clone())),
+            Vec::new(),
+            Rewriter::default(),
+            status_tx,
+        );
+        let (events_tx, events_rx) = flume::unbounded();
+        let mut current = a_current(300);
+        current.meta.track_id = None;
+        let play = pending_play(&current, secs(300), false, Commit::Final).unwrap();
+
+        deliver_and_announce(&handle, play, &events_tx);
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(LibraryEvent::HistoryChanged)
+        ));
+        assert_eq!(repo.recent_plays(10).unwrap().len(), 1);
+        drop(handle);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
