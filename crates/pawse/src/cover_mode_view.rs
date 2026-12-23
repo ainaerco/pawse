@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use audio_engine::EngineEvent;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, App, AppContext, BoxShadow, ClickEvent, Context, Div, Entity,
-    EventEmitter, Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement, Pixels, Render, RenderImage, SharedString, Size, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, Task, Transformation, Window, canvas, div, ease_out_quint,
-    img, point, px, quadratic, size, svg,
+    Animation, AnimationExt, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, Hsla,
+    Image, ImageFormat, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels,
+    Render, RenderImage, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Task, Transformation, Window, canvas, div, ease_out_quint, img, px, quadratic,
+    size, svg,
 };
 use gpui_component::h_flex;
 use gpui_component::tooltip::Tooltip;
@@ -50,9 +50,6 @@ const CONTROLS_SLIDE_IN: Duration = Duration::from_millis(320);
 const CONTROLS_SLIDE_OUT: Duration = Duration::from_millis(200);
 const COVER_SLIDE: Duration = Duration::from_millis(300);
 const COVER_SLIDE_GAP: f32 = 40.;
-const COVER_SHADOW_BLUR: f32 = 28.;
-const FULL_SCREEN_SHADOW_BLUR: f32 = 16.;
-const COVER_SHADOW_LEAN: f32 = 9.;
 const REMOTE_COVER_MAX: u32 = 2048;
 const SPECTRUM_MARGIN_V: f32 = 20.;
 
@@ -1127,18 +1124,6 @@ impl Render for CoverModeView {
         self.spectrum
             .update(cx, |spectrum, cx| spectrum.set_wanted(wanted, cx));
 
-        let shadow = vec![BoxShadow {
-            color: gpui::black().opacity(0.5),
-            offset: point(px(0.), px(18.)),
-            blur_radius: px(if self.chrome_visible {
-                COVER_SHADOW_BLUR
-            } else {
-                FULL_SCREEN_SHADOW_BLUR
-            }),
-            spread_radius: px(0.),
-            inset: false,
-        }];
-
         let bar = show_bar.then(|| {
             let row = self.controls_row(bar_colors, play_icon, play_label, show_controls, cx);
             div()
@@ -1185,26 +1170,27 @@ impl Render for CoverModeView {
             let slide_gap = (avail_w - cover_w) / 2. + COVER_SLIDE_GAP;
             let page = cover_w + slide_gap;
             let seq = self.slide_seq;
-            let outgoing = cover_layer(
-                self.prev_large_cover.clone(),
-                self.prev_full_cover.clone(),
-                cover_w,
-                cover_h,
-                COVER_RADIUS,
-                placeholder_bg,
-                placeholder_fg,
-            )
-            .shadow(shadow.clone());
-            let incoming = cover_layer(
-                thumb_img,
-                full_img,
-                cover_w,
-                cover_h,
-                COVER_RADIUS,
-                placeholder_bg,
-                placeholder_fg,
-            )
-            .shadow(shadow.clone());
+            let rest = self.tilt.update(cx, |tilt, cx| {
+                tilt.shadow(cover_w, cover_h, COVER_RADIUS, cx)
+            });
+            let page_of = |thumb, full| {
+                div()
+                    .relative()
+                    .w(px(cover_w))
+                    .h(px(cover_h))
+                    .child(cover_tilt::shadow_under(rest.clone()))
+                    .child(cover_layer(
+                        thumb,
+                        full,
+                        cover_w,
+                        cover_h,
+                        COVER_RADIUS,
+                        placeholder_bg,
+                        placeholder_fg,
+                    ))
+            };
+            let outgoing = page_of(self.prev_large_cover.clone(), self.prev_full_cover.clone());
+            let incoming = page_of(thumb_img, full_img);
             let (first, second) = if forward {
                 (outgoing, incoming)
             } else {
@@ -1238,18 +1224,12 @@ impl Render for CoverModeView {
             let frame = self.tilt.update(cx, |tilt, cx| {
                 tilt.frame(picture, cover_w, cover_h, COVER_RADIUS, window, cx)
             });
-            // The shadow falls away from the side that comes forward.
-            let (lean_x, lean_y) = frame.lean;
-            let mut shadow = shadow;
-            for layer in &mut shadow {
-                layer.offset.x -= px(COVER_SHADOW_LEAN * lean_x);
-                layer.offset.y -= px(COVER_SHADOW_LEAN * lean_y);
-            }
+            // After `frame`, which steps the pose the shadow is cast from.
+            let shadow = self.tilt.update(cx, |tilt, cx| {
+                tilt.shadow(cover_w, cover_h, COVER_RADIUS, cx)
+            });
             let flat = if frame.image.is_some() {
-                div()
-                    .w(px(cover_w))
-                    .h(px(cover_h))
-                    .rounded(px(COVER_RADIUS))
+                div().w(px(cover_w)).h(px(cover_h))
             } else {
                 cover_layer(
                     thumb_img,
@@ -1265,7 +1245,8 @@ impl Render for CoverModeView {
                 .relative()
                 .w(px(cover_w))
                 .h(px(cover_h))
-                .child(flat.shadow(shadow))
+                .child(cover_tilt::shadow_under(shadow))
+                .child(flat)
                 .child(
                     cover_tilt::layer(self.tilt.clone(), frame)
                         .absolute()

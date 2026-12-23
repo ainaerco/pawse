@@ -753,10 +753,10 @@ Integrations:
 - The cover area is clipped in every mode: the cover view lays out from last frame's
   measured size, so a panel opening or a fast resize can shrink the area by more than
   `COVER_MARGIN` in one frame, and unclipped the cover would show under the transparent
-  lyrics. The shadow is shorter in Full screen instead (`FULL_SCREEN_SHADOW_BLUR`; gpui's
-  blur radius is the Gaussian's sigma, and the offset is vertical), so what is left of
-  its tail at the clip edge `COVER_MARGIN` away is under one 8-bit step and shows no
-  step at the lyrics panel.
+  lyrics.
+- The cover's shadow is an image drawn by `cover_tilt` (`cover_tilt/doc.md`), at rest, while
+  tilted and on both covers of a slide. It falls downwards, so to the sides it has faded out
+  inside `COVER_MARGIN` and the clip shows no step at the lyrics panel.
 - Spectrum (`spectrum_view/doc.md`): shown when `spectrum_visible`, a track is loaded and
   `Player::signal_tap` has a tap (not while casting to a renderer). The stack is cover →
   caption → spectrum block → progress → control bar: the narrow group (cover, caption) on

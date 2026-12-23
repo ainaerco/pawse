@@ -1,15 +1,15 @@
 use std::thread;
 
-/// Rotation at the cover's edge, radians (9°).
-const MAX_ANGLE: f32 = 0.157;
+/// Rotation at full deflection, radians (6.3°).
+const MAX_ANGLE: f32 = 0.11;
 /// Camera distance, in long sides of the card. Smaller is a stronger perspective.
 const CAMERA: f32 = 2.2;
-const HOVER_ZOOM: f32 = 0.03;
+const HOVER_ZOOM: f32 = 0.021;
 /// How far a corner may reach past the cover's box, as a share of the half side. More
 /// runs into the caption under the cover.
 const MAX_OVERHANG: f32 = 0.02;
-const SHADE: f32 = 0.08;
-const GLARE: f32 = 0.14;
+const SHADE: f32 = 0.056;
+const GLARE: f32 = 0.1;
 /// Radius of the highlight, in long sides of the card.
 const GLARE_RADIUS: f32 = 0.85;
 /// Room around the card for the near edge and the zoom, in long sides of the card.
@@ -46,7 +46,7 @@ impl Card {
     }
 }
 
-struct Projection {
+pub struct Projection {
     a11: f32,
     a21: f32,
     a22: f32,
@@ -57,7 +57,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(card: Card, pose: Pose) -> Self {
+    pub fn new(card: Card, pose: Pose) -> Self {
         // The hovered side turns away, so the face looks at the pointer.
         let (sin_yaw, cos_yaw) = (pose.x * MAX_ANGLE).sin_cos();
         let (sin_pitch, cos_pitch) = (pose.y * MAX_ANGLE).sin_cos();
@@ -90,7 +90,7 @@ impl Projection {
     }
 
     /// The point of the card seen at `(x, y)`, both measured from the centre.
-    fn unproject(&self, x: f32, y: f32) -> (f32, f32) {
+    pub fn unproject(&self, x: f32, y: f32) -> (f32, f32) {
         let (x, y, d) = (x / self.zoom, y / self.zoom, self.distance);
         let m11 = d * self.a11 + x * self.a31;
         let m12 = x * self.a32;
@@ -104,7 +104,7 @@ impl Projection {
     }
 
     /// How far towards the viewer the point `(u, v)` of the card stands.
-    fn depth(&self, u: f32, v: f32) -> f32 {
+    pub fn depth(&self, u: f32, v: f32) -> f32 {
         self.a31 * u + self.a32 * v
     }
 }

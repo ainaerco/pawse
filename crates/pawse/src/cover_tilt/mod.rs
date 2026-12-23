@@ -1,11 +1,12 @@
+mod shadow;
 mod warp;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, Corners, DispatchPhase, Entity, IntoElement, MouseExitEvent,
-    MouseMoveEvent, Pixels, Point, RenderImage, Styled, Task, Window, canvas,
+    App, Context, Corners, DispatchPhase, Entity, IntoElement, MouseExitEvent, MouseMoveEvent,
+    Pixels, Point, RenderImage, Size, Styled, Task, Window, canvas, img, px,
 };
 
 use self::warp::{Card, Pose, Source};
@@ -32,12 +33,16 @@ struct Drawn {
     image: Arc<RenderImage>,
 }
 
+struct DrawnShadow {
+    card: Card,
+    pose: Pose,
+    image: Arc<RenderImage>,
+}
+
 /// What the cover view draws this frame.
 pub struct TiltFrame {
     /// The tilted cover, drawn in place of the flat layers; `None` at rest.
     pub image: Option<Arc<RenderImage>>,
-    /// Where the card looks, -1 to 1 on each axis, for the shadow.
-    pub lean: (f32, f32),
     /// How far `image` reaches past the cover's box on every side.
     pub outset: f32,
 }
@@ -51,6 +56,7 @@ pub struct CoverTilt {
     prepared: Option<Prepared>,
     preparing: Option<(Arc<RenderImage>, Task<()>)>,
     drawn: Option<Drawn>,
+    drawn_shadow: Option<DrawnShadow>,
 }
 
 fn ease(pose: Pose, target: Pose, dt: f32, tau: f32) -> Pose {
@@ -66,13 +72,25 @@ fn ease(pose: Pose, target: Pose, dt: f32, tau: f32) -> Pose {
     }
 }
 
-fn pointer_in(bounds: Bounds<Pixels>, position: Point<Pixels>) -> (f32, f32) {
-    let axis = |at: Pixels, from: Pixels, len: Pixels| {
-        (f32::from(at - from) / f32::from(len).max(1.) * 2. - 1.).clamp(-1., 1.)
+/// Where `position` lies from the cover's `center`, -1 to 1 on each axis, reaching the ends
+/// at the edges of the window.
+fn pointer_from(
+    center: Point<Pixels>,
+    window: Size<Pixels>,
+    position: Point<Pixels>,
+) -> (f32, f32) {
+    let axis = |at: Pixels, center: Pixels, end: Pixels| {
+        let offset = f32::from(at - center);
+        let room = if offset < 0. {
+            f32::from(center)
+        } else {
+            f32::from(end - center)
+        };
+        (offset / room.max(1.)).clamp(-1., 1.)
     };
     (
-        axis(position.x, bounds.origin.x, bounds.size.width),
-        axis(position.y, bounds.origin.y, bounds.size.height),
+        axis(position.x, center.x, window.width),
+        axis(position.y, center.y, window.height),
     )
 }
 
@@ -112,10 +130,14 @@ impl CoverTilt {
         cx.notify();
     }
 
-    /// `release`, and forgets the pointer: for when the cover leaves the screen.
+    /// `release`, and forgets the pointer and the shadow: for when the cover leaves the
+    /// screen.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.pointer = None;
         self.release(cx);
+        if let Some(drawn) = self.drawn_shadow.take() {
+            drop_atlas_tile(drawn.image, cx);
+        }
     }
 
     /// Drops the tilt at once and frees what it holds.
@@ -133,6 +155,38 @@ impl CoverTilt {
         }
     }
 
+    /// The shadow of a `width` × `height` cover as it is posed now; flat at rest.
+    pub fn shadow(
+        &mut self,
+        width: f32,
+        height: f32,
+        radius: f32,
+        cx: &mut Context<Self>,
+    ) -> Arc<RenderImage> {
+        let card = Card {
+            width,
+            height,
+            radius,
+        };
+        if let Some(drawn) = &self.drawn_shadow
+            && drawn.card == card
+            && drawn.pose == self.pose
+        {
+            return drawn.image.clone();
+        }
+        let raster = shadow::render(card, self.pose);
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(raster)]));
+        let old = self.drawn_shadow.replace(DrawnShadow {
+            card,
+            pose: self.pose,
+            image: image.clone(),
+        });
+        if let Some(old) = old {
+            drop_atlas_tile(old.image, cx);
+        }
+        image
+    }
+
     /// Steps the motion and draws the card for a cover box of `width` × `height`. Call
     /// from the render of the view that shows `layer`.
     pub fn frame(
@@ -146,7 +200,6 @@ impl CoverTilt {
     ) -> TiltFrame {
         let flat = TiltFrame {
             image: None,
-            lean: (0., 0.),
             outset: 0.,
         };
         let reduced = cx.reduce_motion() || self.system_reduced;
@@ -154,6 +207,11 @@ impl CoverTilt {
             self.release(cx);
             return flat;
         };
+        // Windows and Linux report a pointer leaving the window only through this flag, with
+        // a redraw and no `MouseExitEvent`.
+        if !cfg!(target_os = "macos") && !window.is_window_hovered() {
+            self.pointer = None;
+        }
         if self.pointer.is_none() && self.pose == Pose::default() {
             self.stepped_at = None;
             self.release_drawn(cx);
@@ -213,7 +271,6 @@ impl CoverTilt {
         }
         TiltFrame {
             image: self.drawn.as_ref().map(|d| d.image.clone()),
-            lean: (self.pose.x, self.pose.y),
             outset: card.margin() as f32 / scale,
         }
     }
@@ -257,12 +314,24 @@ impl CoverTilt {
     }
 }
 
-/// Fills the cover's box: watches the pointer over it and paints the tilted cover.
+/// `shadow` placed under the cover's box, which must be its `relative` parent.
+pub fn shadow_under(shadow: Arc<RenderImage>) -> impl IntoElement {
+    let texels = shadow.size(0);
+    img(shadow)
+        .absolute()
+        .left(px(-shadow::PAD))
+        .top(px(-shadow::PAD))
+        .w(px(texels.width.0 as f32 * shadow::TEXEL))
+        .h(px(texels.height.0 as f32 * shadow::TEXEL))
+}
+
+/// Fills the cover's box: watches the pointer over the whole window and paints the tilted
+/// cover.
 pub fn layer(tilt: Entity<CoverTilt>, frame: TiltFrame) -> impl IntoElement + Styled {
-    let TiltFrame { image, outset, .. } = frame;
+    let TiltFrame { image, outset } = frame;
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
-        move |bounds, hitbox, window: &mut Window, _: &mut App| {
+        |_, _, _| {},
+        move |bounds, (), window: &mut Window, _: &mut App| {
             if let Some(image) = image {
                 let drawn = bounds.dilate(gpui::px(outset));
                 if let Err(e) =
@@ -272,16 +341,16 @@ pub fn layer(tilt: Entity<CoverTilt>, frame: TiltFrame) -> impl IntoElement + St
                 }
             }
             let left = tilt.clone();
+            // Capture, so a control that stops the event does not freeze the tilt.
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble {
-                    let pointer = hitbox
-                        .is_hovered(window)
-                        .then(|| pointer_in(bounds, event.position));
-                    tilt.update(cx, |tilt, cx| tilt.point_at(pointer, cx));
+                if phase == DispatchPhase::Capture {
+                    let pointer =
+                        pointer_from(bounds.center(), window.viewport_size(), event.position);
+                    tilt.update(cx, |tilt, cx| tilt.point_at(Some(pointer), cx));
                 }
             });
             window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble {
+                if phase == DispatchPhase::Capture {
                     left.update(cx, |tilt, cx| tilt.point_at(None, cx));
                 }
             });
@@ -304,6 +373,21 @@ mod tests {
         assert!(first.x > 0. && first.x < 1., "{first:?}");
         let settled = (0..120).fold(first, |pose, _| ease(pose, target, 1. / 60., FOLLOW_TAU));
         assert_eq!(settled, target);
+    }
+
+    #[test]
+    fn the_pointer_is_read_across_the_window() {
+        let at = |x: f32, y: f32| {
+            pointer_from(
+                gpui::point(gpui::px(300.), gpui::px(200.)),
+                gpui::size(gpui::px(1000.), gpui::px(400.)),
+                gpui::point(gpui::px(x), gpui::px(y)),
+            )
+        };
+        assert_eq!(at(300., 200.), (0., 0.));
+        assert_eq!(at(0., 0.), (-1., -1.));
+        assert_eq!(at(1000., 400.), (1., 1.));
+        assert_eq!(at(650., 100.), (0.5, -0.5));
     }
 
     #[test]
