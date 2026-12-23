@@ -15,6 +15,7 @@ export type PlayerState = {
   queue_index: number | null;
   queue_rev: number;
   library_rev: number;
+  history_rev: number;
   lyrics_rev: number;
   shuffle: boolean;
   repeat: RepeatMode;
@@ -101,6 +102,21 @@ export type PlaylistDetail = {
   tracks: PlaylistTrack[];
 };
 
+export type ShelfKind = "recently_played" | "recently_added" | "most_played" | "forgotten";
+
+export type HomePage = {
+  shelves: { kind: ShelfKind; days: number | null; albums: AlbumEntry[] }[];
+  empty: boolean;
+};
+
+export type HistoryPlay = PlaylistTrack & { started_at: number; available: boolean };
+
+export type HistoryPage = {
+  plays: HistoryPlay[];
+  more: boolean;
+  empty: boolean;
+};
+
 export type TrackLyrics = {
   text: string | null;
   searchable: boolean;
@@ -131,6 +147,8 @@ type Cmd =
   | { cmd: "play_liked_track"; track_id: number }
   | { cmd: "queue_liked_track"; track_id: number }
   | { cmd: "queue_liked" }
+  | { cmd: "play_history_track"; track_id: number; started_at: number }
+  | { cmd: "queue_history_track"; track_id: number }
   | { cmd: "find_lyrics"; track_id: number };
 
 export class Remote {
@@ -149,6 +167,7 @@ export class Remote {
   queueIndex = $state<number | null>(null);
   queue = $state<QueueItem[]>([]);
   libraryRev = $state(0);
+  historyRev = $state(0);
   lyricsRev = $state(0);
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
@@ -242,6 +261,7 @@ export class Remote {
     this.coverId = state.cover_id;
     this.queueIndex = state.queue_index;
     this.libraryRev = state.library_rev;
+    this.historyRev = state.history_rev ?? 0;
     this.lyricsRev = state.lyrics_rev ?? 0;
     this.shuffle = state.shuffle;
     this.repeat = state.repeat;
@@ -449,6 +469,14 @@ export class Remote {
 
   queueLiked() {
     this.#send({ cmd: "queue_liked" });
+  }
+
+  playHistoryTrack(trackId: number, startedAt: number) {
+    this.#send({ cmd: "play_history_track", track_id: trackId, started_at: startedAt });
+  }
+
+  queueHistoryTrack(trackId: number) {
+    this.#send({ cmd: "queue_history_track", track_id: trackId });
   }
 
   findLyrics(trackId: number) {

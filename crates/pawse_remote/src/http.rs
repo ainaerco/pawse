@@ -58,6 +58,8 @@ fn build_router(state: AppState) -> Router {
         .route("/api/playlists", get(playlists_handler))
         .route("/api/playlist", get(playlist_handler))
         .route("/api/liked", get(liked_handler))
+        .route("/api/home", get(home_handler))
+        .route("/api/history", get(history_handler))
         .route("/api/lyrics", get(lyrics_handler))
         .route("/api/command", post(command_handler))
         .route("/ws", get(ws_handler));
@@ -226,6 +228,39 @@ async fn playlist_handler(
 
 async fn liked_handler(State(state): State<AppState>) -> Response {
     read(&state, |library| Json(library.liked()).into_response()).await
+}
+
+#[derive(serde::Deserialize)]
+struct HomeQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn home_handler(State(state): State<AppState>, Query(query): Query<HomeQuery>) -> Response {
+    read(&state, move |library| {
+        Json(library.home(query.q.trim())).into_response()
+    })
+    .await
+}
+
+const HISTORY_PAGE: usize = 200;
+
+#[derive(serde::Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+async fn history_handler(
+    State(state): State<AppState>,
+    Query(query): Query<HistoryQuery>,
+) -> Response {
+    let limit = query.limit.unwrap_or(HISTORY_PAGE);
+    read(&state, move |library| {
+        Json(library.history(query.q.trim(), limit)).into_response()
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]

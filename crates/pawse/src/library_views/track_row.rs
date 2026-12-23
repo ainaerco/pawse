@@ -210,9 +210,13 @@ pub(crate) fn build_haystacks(
         .iter()
         .map(|t| {
             let artist = artists.get(&t.id).map(SharedString::as_str).unwrap_or("");
-            format!("{} {}", t.title, artist)
+            haystack(&t.title, artist)
         })
         .collect()
+}
+
+pub(crate) fn haystack(title: &str, artist: &str) -> String {
+    format!("{title} {artist}")
 }
 
 #[cfg(test)]

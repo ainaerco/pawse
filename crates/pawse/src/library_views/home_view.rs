@@ -1,7 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, AppContext, Context, ElementId, EventEmitter, FontWeight, IntoElement,
@@ -15,18 +12,20 @@ use gpui_component::{
     scroll::{ScrollableElement, ScrollbarAxis},
     v_flex, v_virtual_list,
 };
-use music_library::{AlbumSearchEntry, AlbumShelf, AlbumSummary};
+use music_library::{AlbumSearchEntry, AlbumSummary};
 use nucleo_matcher::{Config, Matcher};
 use ui_resources::i18n::home_strings;
 
-use crate::fuzzy::fuzzy_scored;
-use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_service::LibraryEvent;
 use crate::library_views::albums_grid::{TileParams, TileSubtitle, album_tile};
 use crate::library_views::albums_view::{
     AlbumSelectedEvent, OpenLibrarySettings, empty_library, has_music_sources, no_matches,
 };
 use crate::library_views::cover_grid::{
     self, GRID_PAD_X, GridCovers, MeasuredGrid, TILE_GAP, TILE_PAD,
+};
+use crate::library_views::listening::{
+    Ranked, ShelfKind, WHOLE_SHELF, album_scores, load_shelves, shelf_picks, unix_now,
 };
 use crate::localization::{LangChanged, tr};
 use crate::services::Services;
@@ -36,46 +35,11 @@ use crate::theme_colors::Colors;
 const TOP_PADDING: f32 = 8.;
 const HEADER_HEIGHT: f32 = 44.;
 const SHELF_GAP: f32 = 12.;
-const SHELF_LIMIT: usize = 40;
-/// Shelves load whole, so a search reaches past the tiles that fit.
-const WHOLE_SHELF: usize = u32::MAX as usize;
-const WINDOW_SECS: u64 = 90 * 24 * 60 * 60;
-const FORGOTTEN_MIN_LISTENS: u32 = 5;
 
 #[derive(Clone, Debug)]
 pub struct HistorySelectedEvent;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShelfKind {
-    RecentlyPlayed,
-    RecentlyAdded,
-    MostPlayed,
-    Forgotten,
-}
-
 impl ShelfKind {
-    const ALL: [ShelfKind; 4] = [
-        ShelfKind::RecentlyPlayed,
-        ShelfKind::RecentlyAdded,
-        ShelfKind::MostPlayed,
-        ShelfKind::Forgotten,
-    ];
-
-    fn query(self, now: u64) -> AlbumShelf {
-        let window_start = now.saturating_sub(WINDOW_SECS);
-        match self {
-            ShelfKind::RecentlyPlayed => AlbumShelf::RecentlyPlayed,
-            ShelfKind::RecentlyAdded => AlbumShelf::RecentlyAdded,
-            ShelfKind::MostPlayed => AlbumShelf::MostPlayed {
-                since: window_start,
-            },
-            ShelfKind::Forgotten => AlbumShelf::Forgotten {
-                before: window_start,
-                min_listens: FORGOTTEN_MIN_LISTENS,
-            },
-        }
-    }
-
     fn title(self) -> SharedString {
         let strings = home_strings();
         match self {
@@ -90,11 +54,6 @@ impl ShelfKind {
     fn hint(self) -> Option<SharedString> {
         (self == ShelfKind::MostPlayed).then(|| home_strings().last_90_days.clone())
     }
-}
-
-struct Ranked {
-    kind: ShelfKind,
-    albums: Vec<AlbumSummary>,
 }
 
 struct Tile {
@@ -205,7 +164,7 @@ impl HomeView {
         let search_stale = self.search_stale;
         let load = cx.background_spawn(async move {
             (
-                load_shelves(&library, unix_now()),
+                load_shelves(unix_now(), |shelf| library.shelf_albums(shelf, WHOLE_SHELF)),
                 search_stale.then(|| library.album_search_entries()),
             )
         });
@@ -237,17 +196,8 @@ impl HomeView {
     }
 
     fn rebuild_shelves(&mut self) {
-        let scores = (!self.filter.is_empty()).then(|| {
-            fuzzy_scored(
-                &mut self.matcher,
-                &self.filter,
-                self.search_entries
-                    .iter()
-                    .map(|entry| (entry.album_id, entry.haystack.as_str())),
-            )
-            .into_iter()
-            .collect()
-        });
+        let scores = (!self.filter.is_empty())
+            .then(|| album_scores(&mut self.matcher, &self.filter, &self.search_entries));
         self.shelves = self
             .ranked
             .iter()
@@ -372,44 +322,6 @@ fn rem_size(cx: &gpui::App) -> f32 {
     f32::from(cx.global::<SettingsStore>().font_scale().px())
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default()
-}
-
-fn load_shelves(library: &LibraryService, now: u64) -> Vec<Ranked> {
-    ShelfKind::ALL
-        .into_iter()
-        .map(|kind| Ranked {
-            kind,
-            albums: library.shelf_albums(kind.query(now), WHOLE_SHELF),
-        })
-        .collect()
-}
-
-/// A search puts the best match first, since a shelf shows one row and does not scroll;
-/// equal matches keep the shelf's own order.
-fn shelf_picks<'a>(
-    albums: &'a [AlbumSummary],
-    scores: Option<&HashMap<i64, u32>>,
-) -> Vec<&'a AlbumSummary> {
-    let mut picks: Vec<&AlbumSummary> = match scores {
-        None => albums.iter().take(SHELF_LIMIT).collect(),
-        Some(scores) => {
-            let mut found: Vec<_> = albums
-                .iter()
-                .filter_map(|album| Some((*scores.get(&album.id)?, album)))
-                .collect();
-            found.sort_by_key(|(score, _)| Reverse(*score));
-            found.into_iter().map(|(_, album)| album).collect()
-        }
-    };
-    picks.truncate(SHELF_LIMIT);
-    picks
-}
-
 fn shelf_items(shelves: usize) -> Vec<Item> {
     let mut items = vec![Item::TopPadding];
     for ix in 0..shelves {
@@ -530,51 +442,6 @@ mod tests {
                 Item::Header(1),
                 Item::Strip(1),
             ]
-        );
-    }
-
-    fn album(id: i64) -> AlbumSummary {
-        AlbumSummary {
-            id,
-            title: id.to_string(),
-            year: None,
-            cover_art_id: None,
-            artist_name: String::new(),
-            artist_id: None,
-        }
-    }
-
-    fn picked(albums: &[AlbumSummary], scores: Option<&HashMap<i64, u32>>) -> Vec<i64> {
-        shelf_picks(albums, scores).iter().map(|a| a.id).collect()
-    }
-
-    #[test]
-    fn a_search_reaches_the_whole_shelf_best_match_first_then_shelf_order() {
-        let last = SHELF_LIMIT as i64 + 10;
-        let albums: Vec<_> = (1..=last).map(album).collect();
-        assert_eq!(
-            picked(&albums, None),
-            (1..=SHELF_LIMIT as i64).collect::<Vec<_>>()
-        );
-        let scores = HashMap::from([(5, 50), (2, 50), (last, 90), (999, 90)]);
-        assert_eq!(picked(&albums, Some(&scores)), [last, 2, 5]);
-        assert!(picked(&albums, Some(&HashMap::new())).is_empty());
-    }
-
-    #[test]
-    fn the_windowed_shelves_split_time_at_the_same_moment() {
-        let now = 100 * 24 * 60 * 60;
-        let start = 10 * 24 * 60 * 60;
-        assert_eq!(
-            ShelfKind::MostPlayed.query(now),
-            AlbumShelf::MostPlayed { since: start }
-        );
-        assert_eq!(
-            ShelfKind::Forgotten.query(now),
-            AlbumShelf::Forgotten {
-                before: start,
-                min_listens: 5
-            }
         );
     }
 }

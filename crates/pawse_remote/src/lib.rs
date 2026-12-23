@@ -124,6 +124,45 @@ pub struct PlaylistDetail {
     pub tracks: Vec<PlaylistTrack>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfKind {
+    RecentlyPlayed,
+    RecentlyAdded,
+    MostPlayed,
+    Forgotten,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct HomeShelf {
+    pub kind: ShelfKind,
+    pub days: Option<u32>,
+    pub albums: Vec<AlbumEntry>,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct HomePage {
+    pub shelves: Vec<HomeShelf>,
+    /// Nothing to show even without a search.
+    pub empty: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct HistoryPlay {
+    #[serde(flatten)]
+    pub track: PlaylistTrack,
+    pub started_at: u64,
+    pub available: bool,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct HistoryPage {
+    pub plays: Vec<HistoryPlay>,
+    pub more: bool,
+    /// Nothing to show even without a search.
+    pub empty: bool,
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub struct TrackLyrics {
     pub text: Option<String>,
@@ -141,6 +180,8 @@ pub trait LibraryReader: Send + Sync + 'static {
     fn playlists(&self) -> Vec<PlaylistEntry>;
     fn playlist_detail(&self, playlist_id: i64) -> Option<PlaylistDetail>;
     fn liked(&self) -> Vec<PlaylistTrack>;
+    fn home(&self, search: &str) -> HomePage;
+    fn history(&self, search: &str, limit: usize) -> HistoryPage;
     fn lyrics(&self, track_id: i64) -> TrackLyrics;
 }
 
@@ -168,6 +209,7 @@ pub struct PlayerState {
     pub queue_index: Option<usize>,
     pub queue_rev: u64,
     pub library_rev: u64,
+    pub history_rev: u64,
     pub lyrics_rev: u64,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -285,6 +327,13 @@ pub enum Command {
         track_id: i64,
     },
     QueueLiked,
+    PlayHistoryTrack {
+        track_id: i64,
+        started_at: u64,
+    },
+    QueueHistoryTrack {
+        track_id: i64,
+    },
     FindLyrics {
         track_id: i64,
     },

@@ -1213,6 +1213,19 @@ keeps the Artists tab's bounded photo stores.
   rebuilding it. `artist_detail` marks partial albums and `full` expands them
   (`artist_display_tracks`, as on the desktop artist page). Covers over `WEB_COVER_MAX`
   are re-encoded as JPEG.
+- The remote has no authentication: whoever reaches the port on the LAN can read the
+  library, the listening history included, and control playback. It is off by default. The
+  owner chose to keep Home and History open like the rest; a login would have to cover
+  every route, the covers and the socket together.
+- `home` and `history` serve the desktop's Home and History by the same rules
+  (`library_views/listening.rs`). `AlbumSearchCache` keeps the albums' search text between
+  searches; `CatalogChanged` drops it (`forget_album_search`) before `library_rev` moves, so
+  a browser that reloads never meets the old text. Without a search the shelves are read
+  only as far as they show. `HomeShelf::days` carries the 90 days, so the browser has no
+  copy of the number.
+- `PlayerState.history_rev` bumps on `HistoryChanged` and on a server sync that only moved
+  added dates (`redated`). It is apart from `library_rev`, which would make every browser
+  read all albums, artists and playlists again after each track.
 - `LyricsAccess` gates web lyrics writes by epoch: `forget_fetched` bumps `fetch_epoch` at
   once (UI thread) and deletes on the executor; `save_fetched` / `mark_not_found` check
   the epoch under the lock the delete takes, so a lookup in flight cannot write after a

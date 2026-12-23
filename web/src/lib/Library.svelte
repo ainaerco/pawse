@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import { Remote } from "./connection.svelte";
+  import { Remote, type AlbumEntry } from "./connection.svelte";
+  import HomeBrowser from "./HomeBrowser.svelte";
   import AlbumBrowser from "./AlbumBrowser.svelte";
   import ArtistBrowser from "./ArtistBrowser.svelte";
   import PlaylistBrowser from "./PlaylistBrowser.svelte";
@@ -8,7 +9,11 @@
 
   let { remote, onclose }: { remote: Remote; onclose: () => void } = $props();
 
-  let tab = $state<"albums" | "artists" | "playlists" | "liked">("albums");
+  let tab = $state<"home" | "albums" | "artists" | "playlists" | "liked">("home");
+
+  let homeBrowser = $state<HomeBrowser | null>(null);
+  let homeInDetail = $state(false);
+  let albumFromHome = false;
 
   let albumBrowser = $state<AlbumBrowser | null>(null);
   let alInDetail = $state(false);
@@ -25,16 +30,19 @@
   let plName = $state("");
 
   const activeInDetail = $derived(
-    tab === "albums"
-      ? alInDetail
-      : tab === "artists"
-        ? aInDetail
-        : tab === "playlists"
-          ? plInDetail
-          : false,
+    tab === "home"
+      ? homeInDetail
+      : tab === "albums"
+        ? alInDetail
+        : tab === "artists"
+          ? aInDetail
+          : tab === "playlists"
+            ? plInDetail
+            : false,
   );
 
   const tabs = [
+    { id: "home", label: "Home" },
     { id: "albums", label: "Albums" },
     { id: "artists", label: "Artists" },
     { id: "playlists", label: "Playlists" },
@@ -42,11 +50,23 @@
   ] as const;
 
   const detailTitle = $derived(
-    tab === "albums" ? alName : tab === "artists" ? aName : tab === "playlists" ? plName : "",
+    tab === "home" ? "History" : tab === "albums" ? alName : tab === "artists" ? aName : tab === "playlists" ? plName : "",
   );
 
+  function openFromHome(album: AlbumEntry) {
+    albumFromHome = true;
+    tab = "albums";
+    albumBrowser?.openAlbum(album);
+  }
+
+  function albumClosed() {
+    if (albumFromHome) tab = "home";
+    albumFromHome = false;
+  }
+
   function goBack() {
-    if (tab === "albums") albumBrowser?.goBack();
+    if (tab === "home") homeBrowser?.goBack();
+    else if (tab === "albums") albumBrowser?.goBack();
     else if (tab === "artists") artistBrowser?.goBack();
     else if (tab === "playlists") plBrowser?.goBack();
   }
@@ -97,10 +117,10 @@
       {@render closeButton()}
     </header>
   {:else}
-    <div class="flex items-center gap-1 border-b border-white/10 py-2 pl-2 pr-1.5">
+    <div class="flex items-center gap-1 border-b border-white/10 py-2 pl-2 pr-1.5 max-[374px]:gap-0.5 max-[374px]:pl-1 max-[374px]:pr-0">
       {#each tabs as t (t.id)}
         <button
-          class={`h-11 min-w-0 flex-1 truncate rounded-full px-1 text-[15px] font-semibold transition active:scale-95 max-[359px]:px-0 max-[359px]:text-sm ${
+          class={`h-11 flex-auto rounded-full px-1.5 text-[15px] font-semibold transition active:scale-95 max-[374px]:px-0.5 max-[374px]:text-sm max-[339px]:px-0 max-[339px]:text-[13px] ${
             tab === t.id ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
           }`}
           onclick={() => (tab = t.id)}
@@ -112,12 +132,22 @@
     </div>
   {/if}
 
+  <div class={`min-h-0 flex-1 flex-col ${tab === "home" ? "flex" : "hidden"}`}>
+    <HomeBrowser
+      bind:this={homeBrowser}
+      {remote}
+      active={tab === "home"}
+      onalbum={openFromHome}
+      bind:inDetail={homeInDetail}
+    />
+  </div>
   <div class={`min-h-0 flex-1 flex-col ${tab === "albums" ? "flex" : "hidden"}`}>
     <AlbumBrowser
       bind:this={albumBrowser}
       {remote}
       bind:inDetail={alInDetail}
       bind:detailName={alName}
+      onback={albumClosed}
     />
   </div>
   <div class={`min-h-0 flex-1 flex-col ${tab === "artists" ? "flex" : "hidden"}`}>
