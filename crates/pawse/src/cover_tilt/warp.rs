@@ -1,0 +1,294 @@
+use std::thread;
+
+/// Rotation at the cover's edge, radians (9°).
+const MAX_ANGLE: f32 = 0.157;
+/// Camera distance, in long sides of the card. Smaller is a stronger perspective.
+const CAMERA: f32 = 2.2;
+const HOVER_ZOOM: f32 = 0.03;
+/// How far a corner may reach past the cover's box, as a share of the half side. More
+/// runs into the caption under the cover.
+const MAX_OVERHANG: f32 = 0.02;
+const SHADE: f32 = 0.08;
+const GLARE: f32 = 0.14;
+/// Radius of the highlight, in long sides of the card.
+const GLARE_RADIUS: f32 = 0.85;
+/// Room around the card for the near edge and the zoom, in long sides of the card.
+const MARGIN: f32 = 0.07;
+const MAX_THREADS: usize = 8;
+
+/// The flat cover, BGRA with straight alpha.
+pub struct Source {
+    pub pixels: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// The card as it is drawn, in output pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Card {
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+}
+
+/// `x` and `y` are where the card looks, -1 to 1 from its centre; `strength` fades the
+/// zoom and the lighting.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub strength: f32,
+}
+
+impl Card {
+    pub fn margin(&self) -> usize {
+        (self.width.max(self.height) * MARGIN).ceil() as usize
+    }
+}
+
+struct Projection {
+    a11: f32,
+    a21: f32,
+    a22: f32,
+    a31: f32,
+    a32: f32,
+    distance: f32,
+    zoom: f32,
+}
+
+impl Projection {
+    fn new(card: Card, pose: Pose) -> Self {
+        // The hovered side turns away, so the face looks at the pointer.
+        let (sin_yaw, cos_yaw) = (pose.x * MAX_ANGLE).sin_cos();
+        let (sin_pitch, cos_pitch) = (pose.y * MAX_ANGLE).sin_cos();
+        let mut projection = Self {
+            a11: cos_yaw,
+            a21: -sin_yaw * sin_pitch,
+            a22: cos_pitch,
+            a31: -sin_yaw * cos_pitch,
+            a32: -sin_pitch,
+            distance: card.width.max(card.height) * CAMERA,
+            zoom: 1.,
+        };
+        let fit = (1. + MAX_OVERHANG) / projection.reach(card);
+        projection.zoom = (1. + HOVER_ZOOM * pose.strength).min(fit);
+        projection
+    }
+
+    /// How far the unzoomed corners reach, in half sides of the card: 1 when flat.
+    fn reach(&self, card: Card) -> f32 {
+        let (w, h) = (card.width / 2., card.height / 2.);
+        [(-w, -h), (w, -h), (-w, h), (w, h)]
+            .into_iter()
+            .map(|(u, v)| {
+                let scale = self.distance / (self.distance - self.depth(u, v));
+                let x = self.a11 * u * scale;
+                let y = (self.a21 * u + self.a22 * v) * scale;
+                (x.abs() / w).max(y.abs() / h)
+            })
+            .fold(0., f32::max)
+    }
+
+    /// The point of the card seen at `(x, y)`, both measured from the centre.
+    fn unproject(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y, d) = (x / self.zoom, y / self.zoom, self.distance);
+        let m11 = d * self.a11 + x * self.a31;
+        let m12 = x * self.a32;
+        let m21 = d * self.a21 + y * self.a31;
+        let m22 = d * self.a22 + y * self.a32;
+        let det = m11 * m22 - m12 * m21;
+        (
+            (x * d * m22 - m12 * y * d) / det,
+            (m11 * y * d - x * d * m21) / det,
+        )
+    }
+
+    /// How far towards the viewer the point `(u, v)` of the card stands.
+    fn depth(&self, u: f32, v: f32) -> f32 {
+        self.a31 * u + self.a32 * v
+    }
+}
+
+fn rounded_distance(u: f32, v: f32, card: Card) -> f32 {
+    let qx = u.abs() - (card.width / 2. - card.radius);
+    let qy = v.abs() - (card.height / 2. - card.radius);
+    let (ox, oy) = (qx.max(0.), qy.max(0.));
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.) - card.radius
+}
+
+fn sample(source: &Source, x: f32, y: f32) -> [f32; 4] {
+    let x = x.clamp(0., (source.width - 1) as f32);
+    let y = y.clamp(0., (source.height - 1) as f32);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = (
+        (x0 + 1).min(source.width - 1),
+        (y0 + 1).min(source.height - 1),
+    );
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let at = |x: usize, y: usize| &source.pixels[(y * source.width + x) * 4..][..4];
+    let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+    std::array::from_fn(|i| {
+        let top = f32::from(p00[i]) + (f32::from(p10[i]) - f32::from(p00[i])) * fx;
+        let bottom = f32::from(p01[i]) + (f32::from(p11[i]) - f32::from(p01[i])) * fx;
+        top + (bottom - top) * fy
+    })
+}
+
+/// Draws the tilted card into an image `Card::margin` larger than it on every side.
+pub fn render(source: &Source, card: Card, pose: Pose) -> image::RgbaImage {
+    let margin = card.margin();
+    let width = card.width.round() as usize + margin * 2;
+    let height = card.height.round() as usize + margin * 2;
+    let mut raster = image::RgbaImage::new(width as u32, height as u32);
+    if source.width == 0 || source.height == 0 {
+        return raster;
+    }
+
+    let projection = Projection::new(card, pose);
+    let long = card.width.max(card.height);
+    let depth_scale = MAX_ANGLE.sin() * long / 2.;
+    let (glare_u, glare_v) = (pose.x * card.width / 2., pose.y * card.height / 2.);
+    let glare_radius_sq = (long * GLARE_RADIUS).powi(2);
+
+    let row = |y: usize, out: &mut [u8]| {
+        let sy = y as f32 + 0.5 - height as f32 / 2.;
+        for (x, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let sx = x as f32 + 0.5 - width as f32 / 2.;
+            let (u, v) = projection.unproject(sx, sy);
+            let coverage = (0.5 - rounded_distance(u, v, card) * projection.zoom).clamp(0., 1.);
+            if coverage <= 0. {
+                continue;
+            }
+            let mut color = sample(
+                source,
+                (u / card.width + 0.5) * source.width as f32 - 0.5,
+                (v / card.height + 0.5) * source.height as f32 - 0.5,
+            );
+            let shade =
+                1. + SHADE * pose.strength * (projection.depth(u, v) / depth_scale).clamp(-1., 1.);
+            let off_sq = (u - glare_u).powi(2) + (v - glare_v).powi(2);
+            let glare = GLARE * pose.strength * (1. - off_sq / glare_radius_sq).max(0.).powi(2);
+            for channel in &mut color[..3] {
+                let lit = (*channel * shade).min(255.);
+                *channel = lit + (255. - lit) * glare;
+            }
+            color[3] *= coverage;
+            *pixel = color.map(|c| (c + 0.5) as u8);
+        }
+    };
+
+    let threads = thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+    let stride = width * 4;
+    let rows_each = height.div_ceil(threads);
+    thread::scope(|scope| {
+        let row = &row;
+        for (band, rows) in raster.chunks_mut(rows_each * stride).enumerate() {
+            scope.spawn(move || {
+                for (i, out) in rows.chunks_mut(stride).enumerate() {
+                    row(band * rows_each + i, out);
+                }
+            });
+        }
+    });
+    raster
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CARD: Card = Card {
+        width: 100.,
+        height: 100.,
+        radius: 10.,
+    };
+
+    fn grey() -> Source {
+        Source {
+            pixels: [100, 100, 100, 255].repeat(100 * 100),
+            width: 100,
+            height: 100,
+        }
+    }
+
+    fn column_height(image: &image::RgbaImage, x: u32) -> usize {
+        (0..image.height())
+            .filter(|&y| image.get_pixel(x, y)[3] > 127)
+            .count()
+    }
+
+    #[test]
+    fn a_card_at_rest_is_the_flat_cover() {
+        let image = render(&grey(), CARD, Pose::default());
+        let margin = CARD.margin() as u32;
+        assert_eq!(image.width(), 100 + margin * 2);
+        assert_eq!(
+            image.get_pixel(margin + 50, margin + 50).0,
+            [100, 100, 100, 255]
+        );
+        assert_eq!(image.get_pixel(margin, margin)[3], 0, "rounded corner");
+        assert_eq!(image.get_pixel(margin - 1, margin + 50)[3], 0);
+        assert_eq!(image.get_pixel(margin, margin + 50)[3], 255);
+    }
+
+    #[test]
+    fn the_hovered_side_turns_away() {
+        let pose = Pose {
+            x: 1.,
+            y: 0.,
+            strength: 1.,
+        };
+        let image = render(&grey(), CARD, pose);
+        let margin = CARD.margin() as u32;
+        let left = column_height(&image, margin + 12);
+        let right = column_height(&image, image.width() - margin - 13);
+        assert!(left > right, "left {left}, right {right}");
+    }
+
+    #[test]
+    fn the_highlight_follows_the_pointer() {
+        let pose = Pose {
+            x: -0.6,
+            y: -0.6,
+            strength: 1.,
+        };
+        let image = render(&grey(), CARD, pose);
+        let (w, h) = (image.width(), image.height());
+        let near = image.get_pixel(w * 3 / 10, h * 3 / 10)[0];
+        let far = image.get_pixel(w * 7 / 10, h * 7 / 10)[0];
+        assert!(near > far, "near {near}, far {far}");
+    }
+
+    #[test]
+    fn a_tilted_card_stays_close_to_its_box() {
+        let card = Card {
+            width: 400.,
+            height: 400.,
+            radius: 0.,
+        };
+        let limit = 200. * (1. + MAX_OVERHANG) + 1.;
+        for (x, y) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.), (0., -1.)] {
+            let image = render(&grey(), card, Pose { x, y, strength: 1. });
+            let (cx, cy) = (image.width() as f32 / 2., image.height() as f32 / 2.);
+            for (px, py, pixel) in image.enumerate_pixels() {
+                let off = (px as f32 + 0.5 - cx)
+                    .abs()
+                    .max((py as f32 + 0.5 - cy).abs());
+                assert!(pixel[3] < 128 || off <= limit, "{x} {y}: {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_margin_holds_the_card_at_every_extreme() {
+        for (x, y) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.)] {
+            let image = render(&grey(), CARD, Pose { x, y, strength: 1. });
+            let (w, h) = (image.width(), image.height());
+            let clipped = (0..w)
+                .flat_map(|i| [(i, 0), (i, h - 1)])
+                .chain((0..h).flat_map(|i| [(0, i), (w - 1, i)]))
+                .any(|(px, py)| image.get_pixel(px, py)[3] > 0);
+            assert!(!clipped, "{x} {y}");
+        }
+    }
+}

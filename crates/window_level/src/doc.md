@@ -5,7 +5,8 @@ and caps how far the user can stretch a window, through the native handle gpui e
 (`HasWindowHandle`). gpui fixes a window's level when it creates the window and has no
 setter, has no maximum size at all, and its `WindowKind::PopUp` / `Floating` are wrong for
 a normal window (no caption and taskbar entry on Windows, unmanaged on X11, a panel class
-on macOS). No GPUI, no pawse dependencies.
+on macOS). Also reads the OS reduced-motion setting, the other thing gpui does not expose.
+No GPUI, no pawse dependencies.
 
 Not here: which window is kept on top, the setting and the pin button
 (`crates/pawse/src/mini_player/doc.md`).
@@ -14,6 +15,8 @@ Not here: which window is kept on top, the setting and the pin button
 
 - `lib.rs` — `supported`, `set_always_on_top`, `set_size_limits` (`SizeLimits`), `Error`;
   dispatch on the raw handle.
+- `motion.rs` — `system_reduce_motion` (`SystemParametersInfoW` on Windows, `NSWorkspace`
+  on macOS, `false` elsewhere).
 - `macos.rs` — `NSWindow.level` (floating or normal), `contentMinSize` / `contentMaxSize`.
 - `win32.rs` — `SetWindowPos` with `HWND_TOPMOST` / `HWND_NOTOPMOST`; a window subclass
   that fills `ptMaxTrackSize` on `WM_GETMINMAXINFO`.
@@ -24,7 +27,7 @@ Not here: which window is kept on top, the setting and the pin button
 ## Rules
 
 - `unsafe` is allowed in this crate only for FFI: the `NSView` pointer from the handle,
-  `SetWindowPos`, and the Win32 subclass (its procedure, the `MINMAXINFO` pointer). The
+  `SetWindowPos`, `SystemParametersInfoW`, and the Win32 subclass (its procedure, the `MINMAXINFO` pointer). The
   X11 path is safe x11rb.
 - Call on the UI thread (AppKit wants the main thread).
 - gpui never sets a level, topmost flag or `_NET_WM_STATE` after creating a window, so a

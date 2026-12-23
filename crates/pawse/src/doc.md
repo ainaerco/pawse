@@ -2,7 +2,7 @@
 
 The GPUI app: the files directly in `crates/pawse/src` that have no folder of their own.
 Folder modules (`library_views`, `track_list`, `servers`, `remote_media`, `cast`,
-`similar_tracks`, `tools`, `sleep_timer`, `cover_skin`, `main_view`, `spectrum_view`,
+`similar_tracks`, `tools`, `sleep_timer`, `cover_skin`, `cover_tilt`, `main_view`, `spectrum_view`,
 `lyrics_blur`, `mini_player`, `normalization`) have their own
 `doc.md`; the library crates have theirs.
 

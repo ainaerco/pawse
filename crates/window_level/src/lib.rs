@@ -2,10 +2,13 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod motion;
 #[cfg(target_os = "windows")]
 mod win32;
 #[cfg(target_os = "linux")]
 mod x11;
+
+pub use motion::system_reduce_motion;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

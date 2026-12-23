@@ -15,6 +15,7 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_backdrop;
+use crate::cover_tilt::{self, CoverTilt};
 use crate::cover_volume::CoverVolume;
 use crate::footer::{ToggleLyricsEvent, ToggleQueueEvent};
 use crate::library_service::LibraryEvent;
@@ -51,6 +52,7 @@ const COVER_SLIDE: Duration = Duration::from_millis(300);
 const COVER_SLIDE_GAP: f32 = 40.;
 const COVER_SHADOW_BLUR: f32 = 28.;
 const FULL_SCREEN_SHADOW_BLUR: f32 = 16.;
+const COVER_SHADOW_LEAN: f32 = 9.;
 const REMOTE_COVER_MAX: u32 = 2048;
 const SPECTRUM_MARGIN_V: f32 = 20.;
 
@@ -88,6 +90,7 @@ pub struct CoverModeView {
     show_queue: bool,
     controls_held: bool,
     spectrum: Entity<SpectrumView>,
+    tilt: Entity<CoverTilt>,
     ink_thumb: Option<usize>,
     cover_volume: Entity<CoverVolume>,
     progress: Entity<TrackProgressSlider>,
@@ -99,6 +102,7 @@ pub struct CoverModeView {
     _status_subscription: Subscription,
     _library_subscription: Subscription,
     _settings_subscription: Subscription,
+    _tilt_subscription: Subscription,
 }
 
 #[derive(Clone, Copy)]
@@ -462,6 +466,8 @@ impl CoverModeView {
             }
         });
         let spectrum = cx.new(SpectrumView::new);
+        let tilt = cx.new(|_| CoverTilt::default());
+        let tilt_subscription = cx.observe(&tilt, |_, _, cx| cx.notify());
 
         let is_playing = cx
             .global::<Services>()
@@ -502,6 +508,7 @@ impl CoverModeView {
             show_queue: false,
             controls_held: false,
             spectrum,
+            tilt,
             ink_thumb: None,
             cover_volume,
             progress,
@@ -513,6 +520,7 @@ impl CoverModeView {
             _status_subscription: status_subscription,
             _library_subscription: library_subscription,
             _settings_subscription: settings_subscription,
+            _tilt_subscription: tilt_subscription,
         }
     }
 
@@ -708,6 +716,7 @@ impl CoverModeView {
             self.end_cover_slide(cx);
             self.spectrum
                 .update(cx, |spectrum, cx| spectrum.set_wanted(false, cx));
+            self.tilt.update(cx, |tilt, cx| tilt.reset(cx));
         }
         cx.notify();
     }
@@ -999,6 +1008,7 @@ impl CoverModeView {
         self.release_full_cover(cx);
         self.end_cover_slide(cx);
         self._full_cover_task = None;
+        self.tilt.update(cx, |tilt, cx| tilt.reset(cx));
     }
 
     fn load_full_cover(&mut self, cx: &mut Context<Self>) {
@@ -1170,6 +1180,7 @@ impl Render for CoverModeView {
         });
 
         let cover_square = if self.sliding {
+            self.tilt.update(cx, |tilt, cx| tilt.release(cx));
             let forward = self.slide_forward;
             let slide_gap = (avail_w - cover_w) / 2. + COVER_SLIDE_GAP;
             let page = cover_w + slide_gap;
@@ -1223,16 +1234,45 @@ impl Render for CoverModeView {
                     ),
             )
         } else {
-            cover_layer(
-                thumb_img,
-                full_img,
-                cover_w,
-                cover_h,
-                COVER_RADIUS,
-                placeholder_bg,
-                placeholder_fg,
-            )
-            .shadow(shadow)
+            let picture = full_img.clone().or_else(|| thumb_img.clone());
+            let frame = self.tilt.update(cx, |tilt, cx| {
+                tilt.frame(picture, cover_w, cover_h, COVER_RADIUS, window, cx)
+            });
+            // The shadow falls away from the side that comes forward.
+            let (lean_x, lean_y) = frame.lean;
+            let mut shadow = shadow;
+            for layer in &mut shadow {
+                layer.offset.x -= px(COVER_SHADOW_LEAN * lean_x);
+                layer.offset.y -= px(COVER_SHADOW_LEAN * lean_y);
+            }
+            let flat = if frame.image.is_some() {
+                div()
+                    .w(px(cover_w))
+                    .h(px(cover_h))
+                    .rounded(px(COVER_RADIUS))
+            } else {
+                cover_layer(
+                    thumb_img,
+                    full_img,
+                    cover_w,
+                    cover_h,
+                    COVER_RADIUS,
+                    placeholder_bg,
+                    placeholder_fg,
+                )
+            };
+            div()
+                .relative()
+                .w(px(cover_w))
+                .h(px(cover_h))
+                .child(flat.shadow(shadow))
+                .child(
+                    cover_tilt::layer(self.tilt.clone(), frame)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
         };
 
         div()
