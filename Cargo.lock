@@ -695,7 +695,7 @@ dependencies = [
  "alsa",
  "atomic_float",
  "audio_common",
- "audio_thread_priority 0.35.1",
+ "audio_thread_priority",
  "cpal",
  "libc",
  "log",
@@ -721,20 +721,6 @@ dependencies = [
  "log",
  "mach2 0.4.3",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "audio_thread_priority"
-version = "0.35.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b1b4a0adbf971420cca66a75361a1190f34a6762d66361e5cde03dda35d1ed3"
-dependencies = [
- "cfg-if",
- "dbus 0.6.5",
- "libc",
- "log",
- "mach2 0.4.3",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1591,7 +1577,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8942da362c0f0d895d7cac616263f2f9424edc5687364dfd1d25ef7eba506d7"
 dependencies = [
  "alsa",
- "audio_thread_priority 0.34.0",
+ "audio_thread_priority",
  "coreaudio-rs",
  "dasp_sample",
  "jni 0.21.1",

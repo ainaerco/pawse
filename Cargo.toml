@@ -73,3 +73,10 @@ codegen-units = 16
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Quicker local optimized builds; shipped builds use `release`.
+[profile.release-fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256
