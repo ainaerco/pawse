@@ -200,6 +200,9 @@ pub struct RemoteSong {
     pub start_offset_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gain_db: Option<f32>,
+    /// When the server got the song, unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -210,6 +213,8 @@ pub struct RemoteSyncReport {
     pub retired: usize,
     pub updated: usize,
     pub revived: usize,
+    /// Items whose added date moved. The catalog does not hold it, so no rescan.
+    pub redated: usize,
     pub became_available: bool,
 }
 

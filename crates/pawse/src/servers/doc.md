@@ -12,7 +12,7 @@ the bytes of a track (`remote_media/doc.md`).
 
 - `mod.rs` — `ServerKind`, `RemoteConfig` (one variant per kind), `RemoteServer`,
   `RemoteError`, the `ServerClient` trait, `source_key`, and what adapters share:
-  `real_artist` / `real_album` / `real_track_number`, `joined_genres`, `server_lyrics`.
+  `real_artist` / `real_album` / `real_track_number`, `added_at`, `joined_genres`, `server_lyrics`.
 - `subsonic.rs`, `jellyfin.rs`, `dlna.rs` — adapters: crate item → `RemoteSong`, crate
   error → `RemoteError`. Jellyfin adds `authenticate` (log in once, keep the token), DLNA
   `describe` (an address typed by the user → `dlna::Device`).
@@ -68,6 +68,8 @@ The library's model, not a protocol's; adapters convert on the way in.
 - `gain_db` is the server's own track gain in dB on the ReplayGain 2 scale (−18 LUFS), with
   no peak. Only Jellyfin sends one (`NormalizationGain`); Subsonic's `replayGain` is the
   file's tags, which the decoder reads from the stream itself.
+- `added_at` is when the server got the song (Subsonic `created`, Jellyfin `DateCreated`);
+  `added_at()` reads ISO 8601, a time without a zone as UTC. DLNA and torrents have none.
 - `[Unknown Artist]` / `[Unknown Album]` become empty and a track number above 999 is
   dropped — Navidrome takes one from a leading number in an untagged file name.
 - `genre` is one raw string: an adapter whose source lists several genres joins them with

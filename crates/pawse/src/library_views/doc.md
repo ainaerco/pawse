@@ -200,7 +200,8 @@ trigger (`main_view/doc.md`).
 ## Home and History
 
 - `HomeView` reads its shelves (`shelf_albums`) on the background executor and again on
-  `HistoryChanged`, a like and `CatalogChanged`; the old shelves stay until then. Empty
+  `HistoryChanged`, a like, `CatalogChanged` and a server sync that moved added dates
+  (`redated`); the old shelves stay until then. Empty
   shelves are dropped. A shelf is one strip of as many tiles as fit (`grid_metrics`), up
   to `SHELF_LIMIT`; there is no "show all".
 - Most played covers the last 90 days. Forgotten favorites are albums with a liked track

@@ -5954,6 +5954,76 @@ mod tests {
     }
 
     #[test]
+    fn a_server_date_moves_an_added_date_back_but_never_forward() {
+        let (lib, path) = create_test_db();
+        lib.reconcile_local_sources(&folders(&["/a"])).unwrap();
+        let source = server(&lib);
+        let song = |key: &str, added_at: Option<i64>| RemoteSong {
+            album: Some(format!("Album {key}")),
+            added_at,
+            ..remote_song(key, &format!("Song {key}"))
+        };
+        let added = || -> Vec<(String, i64)> {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let mut stmt = conn
+                .prepare("SELECT title, created_at FROM media_items ORDER BY title")
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let dated = |dates: [i64; 3]| -> Vec<(String, i64)> {
+            ["Song x", "Song y", "Song z"]
+                .map(String::from)
+                .into_iter()
+                .zip(dates)
+                .collect()
+        };
+
+        let undated = [song("x", None), song("y", None), song("z", Some(0))];
+        assert_eq!(
+            lib.apply_remote_listing(source, &undated, &[])
+                .unwrap()
+                .redated,
+            0
+        );
+        date_items(&path, 1_000);
+
+        let listing = [
+            song("x", Some(900)),
+            song("y", Some(300)),
+            song("z", Some(2_000)),
+        ];
+        let report = lib.apply_remote_listing(source, &listing, &[]).unwrap();
+        assert_eq!(report.redated, 2);
+        assert!(!report.changed());
+        assert_eq!(added(), dated([900, 300, 1_000]));
+        let again = lib.apply_remote_listing(source, &listing, &[]).unwrap();
+        assert_eq!(again.redated, 0);
+
+        scan(&lib, Vec::new());
+        assert_eq!(
+            shelf(&lib, models::AlbumShelf::RecentlyAdded),
+            ["Album z", "Album x", "Album y"]
+        );
+    }
+
+    #[test]
+    fn a_new_server_song_is_added_when_the_server_got_it() {
+        let (lib, path) = create_test_db();
+        let source = server(&lib);
+        let song = RemoteSong {
+            added_at: Some(500),
+            ..remote_song("k", "Song")
+        };
+        lib.apply_remote_listing(source, &[song], &[]).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let at: i64 = conn
+            .query_row("SELECT created_at FROM media_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(at, 500);
+    }
+
+    #[test]
     fn most_played_counts_half_a_track_or_four_minutes_inside_the_window() {
         let (lib, _path) = create_test_db();
         let a = seed_track(&lib, "a", "A", "Abba");

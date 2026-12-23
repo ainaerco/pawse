@@ -1106,6 +1106,16 @@ fn upsert_remote_track(conn: &Connection, binding_id: i64, song: &RemoteSong) ->
     Ok(changed)
 }
 
+/// The earlier date wins: a server copy never makes a track the library already had new.
+fn date_item(conn: &Connection, item_id: i64, song: &RemoteSong) -> Result<usize> {
+    let Some(added_at) = song.added_at.filter(|at| *at > 0) else {
+        return Ok(0);
+    };
+    Ok(conn
+        .prepare_cached("UPDATE media_items SET created_at = ?1 WHERE id = ?2 AND created_at > ?1")?
+        .execute([added_at, item_id])?)
+}
+
 fn apply_remote_listing(
     conn: &mut Connection,
     source_id: i64,
@@ -1157,7 +1167,7 @@ fn apply_remote_listing(
     let mut arrivals: Vec<&RemoteSong> = Vec::new();
     for song in songs {
         match known.get(&(song.key.clone(), song_offset(song))) {
-            Some(&(binding_id, _, present)) => {
+            Some(&(binding_id, item_id, present)) => {
                 if !present {
                     report.revived += 1;
                 }
@@ -1167,6 +1177,7 @@ fn apply_remote_listing(
                     rusqlite::params![now, song.size, binding_id],
                 )?;
                 report.updated += upsert_remote_track(&tx, binding_id, song)?;
+                report.redated += date_item(&tx, item_id, song)?;
                 seen.push(binding_id);
             }
             None => arrivals.push(song),
@@ -1207,7 +1218,7 @@ fn apply_remote_listing(
             .collect();
         let assignments = match_tracks(&descriptors, &candidates);
         for (song, assignment) in arrivals.into_iter().zip(assignments) {
-            let binding_id = match assignment {
+            let (binding_id, item_id) = match assignment {
                 Some((item_id, tier)) => {
                     let binding_id = bind_item(&tx, item_id, &remote_spec(source_id, song))?;
                     tx.execute(
@@ -1216,10 +1227,10 @@ fn apply_remote_listing(
                         rusqlite::params![item_id, binding_id, tier.as_str(), now],
                     )?;
                     report.adopted += 1;
-                    binding_id
+                    (binding_id, item_id)
                 }
                 None => {
-                    let (binding_id, _) = create_item(
+                    let created = create_item(
                         &tx,
                         &remote_spec(source_id, song),
                         &ItemSnapshot {
@@ -1231,10 +1242,11 @@ fn apply_remote_listing(
                         },
                     )?;
                     report.added += 1;
-                    binding_id
+                    created
                 }
             };
             upsert_remote_track(&tx, binding_id, song)?;
+            report.redated += date_item(&tx, item_id, song)?;
             seen.push(binding_id);
         }
     }

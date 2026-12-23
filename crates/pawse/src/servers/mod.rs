@@ -257,6 +257,19 @@ fn real_track_number(number: Option<u32>) -> Option<u32> {
     number.filter(|n| (1..=MAX_TRACK_NUMBER).contains(n))
 }
 
+/// ISO 8601 to unix seconds; a time without a zone counts as UTC.
+fn added_at(date: &str) -> Option<i64> {
+    let date = date.trim();
+    let seconds = chrono::DateTime::parse_from_rfc3339(date)
+        .map(|at| at.timestamp())
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S%.f")
+                .map(|at| at.and_utc().timestamp())
+        })
+        .ok()?;
+    (seconds > 0).then_some(seconds)
+}
+
 fn one_line(text: &str) -> String {
     text.split(['\n', '\r'])
         .map(str::trim)
@@ -313,6 +326,19 @@ fn joined_genres(genres: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[rstest::rstest]
+    #[case::utc("2024-03-01T10:00:00Z", Some(1_709_287_200))]
+    #[case::offset("2024-03-01T12:00:00+02:00", Some(1_709_287_200))]
+    #[case::navidrome_nanoseconds("2024-03-01T10:00:00.123456789Z", Some(1_709_287_200))]
+    #[case::jellyfin_ticks("2024-03-01T10:00:00.0000000Z", Some(1_709_287_200))]
+    #[case::no_zone("2024-03-01T10:00:00", Some(1_709_287_200))]
+    #[case::no_zone_fraction("2024-03-01T10:00:00.000", Some(1_709_287_200))]
+    #[case::dotnet_empty_date("0001-01-01T00:00:00.0000000Z", None)]
+    #[case::garbage("yesterday", None)]
+    fn server_dates_become_unix_seconds(#[case] date: &str, #[case] expected: Option<i64>) {
+        assert_eq!(added_at(date), expected);
+    }
 
     #[test]
     fn kinds_round_trip_through_their_names() {
