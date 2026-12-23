@@ -6,7 +6,11 @@ use std::time::{Duration, Instant};
 
 use music_indexer::{PreparedTrack, ScanEvent};
 use music_library::{ArtistGrouping, LibraryRepository, NewTrack, ScanTrack, SqliteLibrary};
+use nucleo_matcher::{Config, Matcher};
 
+use crate::fuzzy::fuzzy_scored;
+use crate::library_views::listening::{self, HISTORY_LIMIT, ShelfKind, WINDOW_DAYS};
+use crate::library_views::track_row::haystack;
 use crate::library_views::view_order::{self, AlbumKey, ArtistKey};
 use crate::playlist_files::FilesOutcome;
 use crate::settings_store::{AlbumsSort, ArtistsSort};
@@ -168,6 +172,7 @@ pub struct LibraryService {
     scan_state: Arc<ScanState>,
     artists_grouping: Arc<AtomicU8>,
     lyrics_prefs: Arc<LyricsPrefs>,
+    album_search: Arc<AlbumSearchCache>,
 }
 
 fn grouping_to_u8(grouping: ArtistGrouping) -> u8 {
@@ -217,11 +222,50 @@ struct LyricsPrefs {
     prefer_web: AtomicBool,
 }
 
+/// The web remote's album search text: every search needs all of it, and only a catalog
+/// change alters it.
+#[derive(Default)]
+struct AlbumSearchCache {
+    epoch: AtomicU64,
+    entries: Mutex<Option<(u64, Arc<Vec<music_library::AlbumSearchEntry>>)>>,
+}
+
+impl AlbumSearchCache {
+    fn forget(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The epoch is taken before the read, so text read across a catalog change is
+    /// read again by the next search.
+    fn get(
+        &self,
+        read: impl FnOnce() -> anyhow::Result<Vec<music_library::AlbumSearchEntry>>,
+    ) -> Arc<Vec<music_library::AlbumSearchEntry>> {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let mut cached = self.entries.lock().unwrap();
+        if let Some((at, entries)) = cached.as_ref()
+            && *at == epoch
+        {
+            return entries.clone();
+        }
+        let entries = match read() {
+            Ok(entries) => Arc::new(entries),
+            Err(e) => {
+                log::error!("album_search_entries: {e}");
+                return Arc::default();
+            }
+        };
+        *cached = Some((epoch, entries.clone()));
+        entries
+    }
+}
+
 #[derive(Clone)]
 pub struct LibraryAccess {
     repo: Arc<dyn LibraryRepository>,
     artists_grouping: Arc<AtomicU8>,
     lyrics_prefs: Arc<LyricsPrefs>,
+    album_search: Arc<AlbumSearchCache>,
     fetch_gate: Arc<FetchGate>,
     media: Option<crate::remote_media::RemoteMedia>,
 }
@@ -352,13 +396,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
         let order = view_order::order_albums(&keys, sort, desc);
         in_order(albums, &order)
             .into_iter()
-            .map(|album| pawse_remote::AlbumEntry {
-                id: album.id,
-                title: album.title,
-                artist: album.artist_name,
-                year: album.year.filter(|y| *y > 0),
-                cover_id: album.cover_art_id,
-            })
+            .map(to_album_entry)
             .collect()
     }
 
@@ -417,6 +455,102 @@ impl pawse_remote::LibraryReader for LibraryAccess {
         to_playlist_tracks(&*self.repo, tracks)
     }
 
+    fn home(&self, search: &str) -> pawse_remote::HomePage {
+        let scores = (!search.is_empty()).then(|| {
+            let entries = self
+                .album_search
+                .get(|| Ok(self.repo.album_search_entries()?));
+            listening::album_scores(&mut Matcher::new(Config::DEFAULT), search, &entries)
+        });
+        let limit = match scores {
+            Some(_) => listening::WHOLE_SHELF,
+            None => listening::SHELF_LIMIT,
+        };
+        let ranked = listening::load_shelves(listening::unix_now(), |shelf| {
+            self.repo.shelf_albums(shelf, limit).unwrap_or_else(|e| {
+                log::error!("shelf_albums: {e}");
+                Vec::new()
+            })
+        });
+        pawse_remote::HomePage {
+            empty: ranked.iter().all(|shelf| shelf.albums.is_empty()),
+            shelves: ranked
+                .iter()
+                .map(|shelf| {
+                    let (kind, days) = to_remote_shelf(shelf.kind);
+                    pawse_remote::HomeShelf {
+                        kind,
+                        days,
+                        albums: listening::shelf_picks(&shelf.albums, scores.as_ref())
+                            .into_iter()
+                            .cloned()
+                            .map(to_album_entry)
+                            .collect(),
+                    }
+                })
+                .filter(|shelf| !shelf.albums.is_empty())
+                .collect(),
+        }
+    }
+
+    fn history(&self, search: &str, limit: usize) -> pawse_remote::HistoryPage {
+        let limit = limit.min(HISTORY_LIMIT);
+        // One more than asked tells whether there is more to ask for.
+        let read = match search {
+            "" => limit.saturating_add(1).min(HISTORY_LIMIT),
+            _ => HISTORY_LIMIT,
+        };
+        let mut history = self.repo.play_history(read).unwrap_or_else(|e| {
+            log::error!("play_history: {e}");
+            Vec::new()
+        });
+        let empty = history.is_empty();
+        let ids: Vec<i64> = history.iter().map(|entry| entry.track.id).collect();
+        let artists: HashMap<i64, String> = self
+            .repo
+            .track_artists_map(&ids)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, names)| (id, names.join(", ")))
+            .collect();
+        if !search.is_empty() {
+            let haystacks = history.iter().map(|entry| {
+                let artist = artists.get(&entry.track.id).map_or("", String::as_str);
+                haystack(&entry.track.title, artist)
+            });
+            // Scored, not sorted: the page keeps its order by time.
+            let order: Vec<usize> = fuzzy_scored(
+                &mut Matcher::new(Config::DEFAULT),
+                search,
+                haystacks.enumerate(),
+            )
+            .into_iter()
+            .map(|(ix, _)| ix)
+            .collect();
+            history = in_order(history, &order);
+        }
+        let more = history.len() > limit;
+        history.truncate(limit);
+        pawse_remote::HistoryPage {
+            plays: history
+                .into_iter()
+                .map(|entry| pawse_remote::HistoryPlay {
+                    started_at: entry.started_at,
+                    available: entry.track.available,
+                    track: pawse_remote::PlaylistTrack {
+                        id: entry.track.id,
+                        artist: artists.get(&entry.track.id).cloned(),
+                        title: entry.track.title,
+                        cover_id: entry.track.cover_art_id,
+                        duration_ms: entry.track.duration_ms.unwrap_or(0).max(0) as u64,
+                    },
+                })
+                .collect(),
+            more,
+            empty,
+        }
+    }
+
     fn lyrics(&self, track_id: i64) -> pawse_remote::TrackLyrics {
         use music_library::lyrics_source;
         let online = self.lyrics_prefs.online.load(Ordering::Relaxed);
@@ -454,6 +588,25 @@ impl pawse_remote::LibraryReader for LibraryAccess {
 fn in_order<T>(items: Vec<T>, order: &[usize]) -> Vec<T> {
     let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
     order.iter().filter_map(|&ix| slots[ix].take()).collect()
+}
+
+fn to_remote_shelf(kind: ShelfKind) -> (pawse_remote::ShelfKind, Option<u32>) {
+    match kind {
+        ShelfKind::RecentlyPlayed => (pawse_remote::ShelfKind::RecentlyPlayed, None),
+        ShelfKind::RecentlyAdded => (pawse_remote::ShelfKind::RecentlyAdded, None),
+        ShelfKind::MostPlayed => (pawse_remote::ShelfKind::MostPlayed, Some(WINDOW_DAYS)),
+        ShelfKind::Forgotten => (pawse_remote::ShelfKind::Forgotten, None),
+    }
+}
+
+fn to_album_entry(album: music_library::AlbumSummary) -> pawse_remote::AlbumEntry {
+    pawse_remote::AlbumEntry {
+        id: album.id,
+        title: album.title,
+        artist: album.artist_name,
+        year: album.year.filter(|y| *y > 0),
+        cover_id: album.cover_art_id,
+    }
 }
 
 fn to_album_track(track: &music_library::Track) -> pawse_remote::AlbumTrack {
@@ -729,6 +882,7 @@ impl LibraryService {
             scan_state: Arc::new(scan_state),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(artists_grouping))),
             lyrics_prefs: Arc::default(),
+            album_search: Arc::default(),
         }
     }
 
@@ -951,11 +1105,17 @@ impl LibraryService {
         }
     }
 
+    /// For the web remote's search; call before telling it that the catalog changed.
+    pub fn forget_album_search(&self) {
+        self.album_search.forget();
+    }
+
     pub fn library_access(&self) -> LibraryAccess {
         LibraryAccess {
             repo: self.repo.clone(),
             artists_grouping: self.artists_grouping.clone(),
             lyrics_prefs: self.lyrics_prefs.clone(),
+            album_search: self.album_search.clone(),
             fetch_gate: self.lyrics_fetch_gate.clone(),
             media: None,
         }
@@ -3861,6 +4021,7 @@ mod tests {
             repo: Arc::new(repo),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            album_search: Arc::default(),
             fetch_gate: Arc::default(),
             media: None,
         };
@@ -3941,6 +4102,7 @@ mod tests {
             repo: repo.clone(),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            album_search: Arc::default(),
             fetch_gate: gate.clone(),
             media: None,
         };
@@ -4022,6 +4184,7 @@ mod tests {
             repo: Arc::new(repo),
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
             lyrics_prefs: Arc::default(),
+            album_search: Arc::default(),
             fetch_gate: Arc::default(),
             media: None,
         };
@@ -4044,6 +4207,150 @@ mod tests {
         let tracks: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(tracks, ["Stripes"]);
         assert!(access.album_detail(older.max(newer) + 1).is_none());
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_failed_read_of_the_album_search_text_is_not_kept() {
+        let cache = AlbumSearchCache::default();
+        assert!(cache.get(|| anyhow::bail!("busy")).is_empty());
+        let entry = music_library::AlbumSearchEntry {
+            album_id: 1,
+            haystack: "Zebra".into(),
+        };
+        assert_eq!(cache.get(|| Ok(vec![entry])).len(), 1);
+        assert_eq!(cache.get(|| panic!("read twice")).len(), 1);
+    }
+
+    #[test]
+    fn the_remote_reader_serves_home_and_history() {
+        use pawse_remote::{LibraryReader, ShelfKind};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "pawse-remote-home-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let repo = Arc::new(SqliteLibrary::open_at(folder.join("library.db")).unwrap());
+        let access = LibraryAccess {
+            repo: repo.clone(),
+            artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(ArtistGrouping::AlbumArtist))),
+            lyrics_prefs: Arc::default(),
+            album_search: Arc::default(),
+            fetch_gate: Arc::default(),
+            media: None,
+        };
+        assert!(access.home("").empty);
+        assert!(access.history("", 10).empty);
+
+        let seed = |n: usize, title: &str| {
+            let artist = repo.upsert_artist("Band").unwrap();
+            let album = repo.upsert_album(title, Some(2000), None).unwrap();
+            repo.upsert_track(
+                &NewTrack {
+                    path: format!("/m/{n}.flac"),
+                    title: Some(format!("{title} song")),
+                    album_title: Some(title.into()),
+                    artist_names: vec!["Band".into()],
+                    duration_ms: Some(200_000),
+                    ..Default::default()
+                },
+                Some(album),
+                &[(artist, 0)],
+            )
+            .unwrap()
+        };
+        let zebra = seed(0, "Zebra");
+        let tracks: Vec<i64> = (1..=listening::SHELF_LIMIT)
+            .map(|n| seed(n, &format!("Filler {n}")))
+            .collect();
+        let now = listening::unix_now();
+        let play = |track: i64, at: u64, played_secs: u64| {
+            repo.record_play(
+                &music_library::models::NewPlay {
+                    track_id: Some(track),
+                    artist: "Band".into(),
+                    title: "Song".into(),
+                    album: None,
+                    album_artist: None,
+                    track_number: None,
+                    duration_secs: Some(200),
+                    started_at: at,
+                    played_secs: Some(played_secs),
+                    qualified: false,
+                },
+                &[],
+            )
+            .unwrap();
+        };
+        play(zebra, now - 5_000, 200);
+        for (n, track) in tracks.iter().enumerate() {
+            play(*track, now - 4_000 + n as u64, 20);
+        }
+        play(tracks[0], now - 10, 20);
+
+        let page = access.home("");
+        let kinds: Vec<_> = page.shelves.iter().map(|s| (s.kind, s.days)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (ShelfKind::RecentlyPlayed, None),
+                (ShelfKind::RecentlyAdded, None),
+                (ShelfKind::MostPlayed, Some(90)),
+            ],
+            "nothing is forgotten here, so that shelf is dropped"
+        );
+        let titles = |shelf: &pawse_remote::HomeShelf| -> Vec<String> {
+            shelf.albums.iter().map(|a| a.title.clone()).collect()
+        };
+        assert_eq!(page.shelves[0].albums.len(), listening::SHELF_LIMIT);
+        assert_eq!(titles(&page.shelves[0])[0], "Filler 1");
+        assert!(!titles(&page.shelves[0]).contains(&"Zebra".to_string()));
+
+        let found = access.home("zebra");
+        assert!(!found.empty);
+        let hits: Vec<_> = found.shelves.iter().map(titles).collect();
+        assert_eq!(hits, [["Zebra"], ["Zebra"], ["Zebra"]]);
+        let missing = access.home("quagga");
+        assert!(missing.shelves.is_empty() && !missing.empty);
+
+        let quagga = seed(100, "Quagga");
+        assert!(
+            access.home("quagga").shelves.is_empty(),
+            "the search text is not read again on every search"
+        );
+        access.album_search.forget();
+        assert_eq!(titles(&access.home("quagga").shelves[0]), ["Quagga"]);
+
+        let ids = |page: &pawse_remote::HistoryPage| -> Vec<i64> {
+            page.plays.iter().map(|p| p.track.id).collect()
+        };
+        let recent = access.history("", 2);
+        assert_eq!(ids(&recent), [tracks[0], *tracks.last().unwrap()]);
+        assert_eq!(recent.plays[0].started_at, now - 10);
+        assert_eq!(recent.plays[0].track.artist.as_deref(), Some("Band"));
+        assert!(recent.more);
+        let all = access.history("", usize::MAX);
+        assert_eq!(all.plays.len(), tracks.len() + 2);
+        assert!(!all.more);
+
+        play(zebra, now - 5, 20);
+        let found = access.history("zebra", 200);
+        assert_eq!(ids(&found), [zebra, zebra], "newest first, repeats kept");
+        assert!(!found.more && !found.empty);
+        assert!(access.history("zebra", 1).more);
+        let missing = access.history("quagga", 200);
+        assert!(missing.plays.is_empty() && !missing.empty);
+
+        repo.clear().unwrap();
+        play(quagga, now, 20);
+        assert!(access.home("").empty);
+        let gone = access.history("", 200);
+        assert!(gone.plays.iter().all(|p| !p.available));
+        assert_eq!(gone.plays[0].track.title, "Quagga song");
 
         let _ = std::fs::remove_dir_all(&folder);
     }

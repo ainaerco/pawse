@@ -16,10 +16,12 @@
     remote,
     inDetail = $bindable(false),
     detailName = $bindable(""),
+    onback,
   }: {
     remote: Remote;
     inDetail?: boolean;
     detailName?: string;
+    onback?: () => void;
   } = $props();
 
   let albums = $state<AlbumEntry[] | null>(null);
@@ -106,7 +108,7 @@
     listEl?.scrollTo(0, 0);
   }
 
-  function openAlbum(album: AlbumEntry) {
+  export function openAlbum(album: AlbumEntry) {
     detail = null;
     currentId = album.id;
     pendingName = album.title;
@@ -128,6 +130,7 @@
     error = false;
     listEl?.scrollTo(0, 0);
     if (albums === null || albums.length === 0) loadAlbums();
+    onback?.();
   }
 
   function playTrack(track: AlbumTrack) {

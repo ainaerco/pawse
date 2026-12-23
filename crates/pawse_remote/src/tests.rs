@@ -35,6 +35,12 @@ impl LibraryReader for EmptyLibrary {
     fn liked(&self) -> Vec<PlaylistTrack> {
         Vec::new()
     }
+    fn home(&self, _: &str) -> HomePage {
+        HomePage::default()
+    }
+    fn history(&self, _: &str, _: usize) -> HistoryPage {
+        HistoryPage::default()
+    }
     fn lyrics(&self, _: i64) -> TrackLyrics {
         TrackLyrics::default()
     }

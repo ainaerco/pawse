@@ -399,7 +399,8 @@ plays of tracks that left the catalog show only in the tallies;
 `same_artist_track_ids(ids)` returns every track credited, in any position, to the first
 artist of one of the given tracks.
 
-The Home tab and the History page read `plays` too (`pawse/src/library_views/doc.md`):
+The Home tab and the History page, here and in the web remote, read `plays` too
+(`pawse/src/library_views/doc.md`):
 
 - `shelf_albums(AlbumShelf, limit)` groups by `tracks.album_id`, so tracks without an
   album are on no shelf. A listen counts (`PLAY_COUNTS`) at half the track or 4 minutes,

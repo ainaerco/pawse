@@ -4,11 +4,13 @@
   let {
     remote,
     track,
+    unavailable = false,
     onplay,
     onqueue,
   }: {
     remote: Remote;
     track: PlaylistTrack;
+    unavailable?: boolean;
     onplay: () => void;
     onqueue: () => void;
   } = $props();
@@ -23,9 +25,10 @@
 >
   <button
     class="flex min-w-0 flex-1 items-center gap-3 py-2 pl-3 pr-2 text-left"
+    disabled={unavailable}
     onclick={onplay}
   >
-    <div class="h-11 w-11 flex-shrink-0 overflow-hidden rounded-md bg-neutral-800">
+    <div class={`h-11 w-11 flex-shrink-0 overflow-hidden rounded-md bg-neutral-800 ${unavailable ? "opacity-40" : ""}`}>
       {#if track.cover_id !== null}
         <img src={remote.coverUrlFor(track.cover_id)} alt="" loading="lazy" class="h-full w-full object-cover" />
       {:else}
@@ -38,7 +41,7 @@
         </div>
       {/if}
     </div>
-    <div class="min-w-0 flex-1">
+    <div class={`min-w-0 flex-1 ${unavailable ? "opacity-50" : ""}`}>
       <p class={`truncate text-sm ${active ? "font-semibold text-white" : "text-neutral-200"}`}>
         {track.title}
       </p>
@@ -46,18 +49,20 @@
         <p class="truncate text-xs text-neutral-400">{track.artist}</p>
       {/if}
     </div>
-    <span class="flex-shrink-0 text-xs tabular-nums text-neutral-500">
-      {formatTime(track.duration_ms)}
+    <span class={`flex-shrink-0 text-xs tabular-nums ${unavailable ? "pr-2 text-neutral-400" : "text-neutral-500"}`}>
+      {unavailable ? "Unavailable" : formatTime(track.duration_ms)}
     </span>
   </button>
-  <button
-    class="mr-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-neutral-400 transition active:scale-90 hover:bg-white/10 hover:text-white can-hover:opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-    aria-label="Add to queue"
-    onclick={onqueue}
-  >
-    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-      <path d="M4 6h9M4 12h9M4 18h6" />
-      <path d="M18 9v6M15 12h6" />
-    </svg>
-  </button>
+  {#if !unavailable}
+    <button
+      class="mr-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-neutral-400 transition active:scale-90 hover:bg-white/10 hover:text-white can-hover:opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+      aria-label="Add to queue"
+      onclick={onqueue}
+    >
+      <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M4 6h9M4 12h9M4 18h6" />
+        <path d="M18 9v6M15 12h6" />
+      </svg>
+    </button>
+  {/if}
 </div>

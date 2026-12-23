@@ -1,7 +1,8 @@
 <script lang="ts">
   import { fade, fly } from "svelte/transition";
-  import { Remote, formatTime, type RepeatMode, type Status } from "./lib/connection.svelte";
+  import { Remote, formatTime, type AlbumEntry, type RepeatMode, type Status } from "./lib/connection.svelte";
   import Library from "./lib/Library.svelte";
+  import HomeBrowser from "./lib/HomeBrowser.svelte";
   import AlbumBrowser from "./lib/AlbumBrowser.svelte";
   import ArtistBrowser from "./lib/ArtistBrowser.svelte";
   import PlaylistBrowser from "./lib/PlaylistBrowser.svelte";
@@ -23,7 +24,7 @@
   let showLibrary = $state(false);
   let showPanel = $state(true);
   let desktopLyrics = $state(false);
-  let desktopTab = $state<"queue" | "albums" | "artists" | "playlists" | "liked">("queue");
+  let desktopTab = $state<"queue" | "home" | "albums" | "artists" | "playlists" | "liked">("queue");
   let panelLyrics = $state<LyricsPanel | null>(null);
   let panelCanResync = $state(false);
   let sheetLyrics = $state<LyricsPanel | null>(null);
@@ -63,6 +64,26 @@
       desktopLyrics = false;
       showPanel = true;
     }
+  }
+
+  let homeBrowser = $state<HomeBrowser | null>(null);
+  let homeInDetail = $state(false);
+  let albumFromHome = false;
+
+  function selectTab(tab: typeof desktopTab) {
+    desktopTab = tab;
+    albumFromHome = false;
+  }
+
+  function openFromHome(album: AlbumEntry) {
+    albumFromHome = true;
+    desktopTab = "albums";
+    alBrowser?.openAlbum(album);
+  }
+
+  function albumClosed() {
+    if (albumFromHome) desktopTab = "home";
+    albumFromHome = false;
   }
 
   let alBrowser = $state<AlbumBrowser | null>(null);
@@ -433,48 +454,79 @@
     <div class={`min-h-0 flex-1 flex-col ${desktopLyrics ? "hidden" : "flex"}`}>
     <div class="flex items-center overflow-x-auto px-1.5 py-3 [scrollbar-width:none]">
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "queue" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
-        onclick={() => (desktopTab = "queue")}
+        onclick={() => selectTab("queue")}
       >
         Queue
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
+          desktopTab === "home" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
+        }`}
+        onclick={() => selectTab("home")}
+      >
+        Home
+      </button>
+      <button
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "albums" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
-        onclick={() => (desktopTab = "albums")}
+        onclick={() => selectTab("albums")}
       >
         Albums
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "artists" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
-        onclick={() => (desktopTab = "artists")}
+        onclick={() => selectTab("artists")}
       >
         Artists
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "playlists" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
-        onclick={() => (desktopTab = "playlists")}
+        onclick={() => selectTab("playlists")}
       >
         Playlists
       </button>
       <button
-        class={`flex-shrink-0 rounded-full px-2 py-1.5 text-[13px] font-semibold transition ${
+        class={`flex-auto rounded-full px-1 py-1.5 text-xs font-semibold transition xl:flex-none xl:px-2 xl:text-[13px] ${
           desktopTab === "liked" ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
         }`}
-        onclick={() => (desktopTab = "liked")}
+        onclick={() => selectTab("liked")}
       >
         Liked
       </button>
     </div>
     <div class={`min-h-0 flex-1 overflow-y-auto px-2 pb-4 ${desktopTab === "queue" ? "" : "hidden"}`}>
       {@render queueList("desktop")}
+    </div>
+    <div class={`min-h-0 flex-1 flex-col ${desktopTab === "home" ? "flex" : "hidden"}`}>
+      {#if homeInDetail}
+        <div class="flex items-center gap-2 border-y border-white/10 px-2 py-2">
+          <button
+            class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-neutral-300 transition active:scale-90 hover:bg-white/10"
+            aria-label="Back to home"
+            onclick={() => homeBrowser?.goBack()}
+          >
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+          <span class="min-w-0 flex-1 truncate text-sm font-semibold">History</span>
+        </div>
+      {/if}
+      <HomeBrowser
+        bind:this={homeBrowser}
+        {remote}
+        active={isWide && showPanel && !desktopLyrics && desktopTab === "home"}
+        onalbum={openFromHome}
+        bind:inDetail={homeInDetail}
+      />
     </div>
     <div class={`min-h-0 flex-1 flex-col ${desktopTab === "albums" ? "flex" : "hidden"}`}>
       {#if alInDetail}
@@ -496,6 +548,7 @@
         {remote}
         bind:inDetail={alInDetail}
         bind:detailName={alName}
+        onback={albumClosed}
       />
     </div>
     <div class={`min-h-0 flex-1 flex-col ${desktopTab === "artists" ? "flex" : "hidden"}`}>

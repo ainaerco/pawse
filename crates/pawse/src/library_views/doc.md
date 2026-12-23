@@ -32,6 +32,8 @@ trigger (`main_view/doc.md`).
   `section_label`, `separator` are reused by `similar_tracks::menu`.
 - `home_view.rs` — Home tab: four one-row album shelves.
 - `history_view.rs` — History page: the listening history by day.
+- `listening.rs` — the rules of both, shared with the web remote (pure): the shelves and
+  their 90 days and 5 listens, the search ranking, the history's length, `queue_order`.
 - `genres_view.rs` — Genres tab.
 - `tracks_view.rs` + `album_info.rs` — album page and its header.
 - `grouped_tracks_view.rs` — artist page and genre page (`Scope`), tracks grouped by album.
@@ -208,6 +210,9 @@ trigger (`main_view/doc.md`).
   or 5 counted listens that were neither played nor new in those 90 days.
 - The History button sits in the first shelf's header, whichever shelf that is, and
   under the empty message.
+- The web remote has both pages (`LibraryAccess::home` / `history` in
+  `library_service.rs`, `web/src/lib/listening/doc.md`) and shows Home whatever the Home
+  setting says. The rules live in `listening.rs`, so a change there changes both.
 - A search on Home filters every shelf by the Albums tab's haystacks. Shelves load whole,
   not just the tiles that fit, so it reaches every album (Recently added holds them all).
   Matches go best first, ties in shelf order, because one row shows only the first few;
@@ -221,6 +226,8 @@ trigger (`main_view/doc.md`).
 - A click queues the page in page order with repeats dropped (`queue_order`, pure): from
   the clicked row down each track keeps its first place, so what follows is what the page
   shows; rows above give up the repeats. The filter is ignored, as on every track page.
+  A remote's tap names the play (`history_queue`: track and start), not the row, since a
+  play saved meanwhile moves every row down.
 - Columns and unavailable tracks follow the same `Tracks` view menu as playlists.
 
 ## Liked, playlists, All tracks

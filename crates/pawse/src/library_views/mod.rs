@@ -10,6 +10,7 @@ pub mod history_view;
 pub mod home_view;
 pub mod library_view;
 pub mod liked_view;
+pub(crate) mod listening;
 mod playlist_export;
 mod playlist_import;
 pub mod playlist_tracks_view;

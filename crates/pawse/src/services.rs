@@ -19,6 +19,7 @@ use music_library::Track;
 
 use crate::cover_art_cache::CoverArtCache;
 use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_views::listening::{HISTORY_LIMIT, history_queue};
 use crate::playback_queue::QueueSource;
 
 #[derive(Clone)]
@@ -60,6 +61,7 @@ pub struct Services {
     pub remote_server: Rc<RefCell<Option<pawse_remote::RemoteServer>>>,
     remote_queue_cache: Rc<RefCell<RemoteQueueCache>>,
     library_rev: Arc<AtomicU64>,
+    history_rev: Arc<AtomicU64>,
     lyrics_rev: Arc<AtomicU64>,
 }
 
@@ -169,9 +171,13 @@ impl Services {
                         cx.global::<Services>()
                             .lyrics_rev
                             .fetch_add(1, Ordering::Relaxed);
+                        cx.global::<Services>().library.forget_album_search();
                     }
                     if library_changed {
                         publish_remote_library_change(cx);
+                    }
+                    if listening_changed(&event) {
+                        publish_remote_history_change(cx);
                     }
                     if let LibraryEvent::LyricsChanged { track_id } = &event
                         && current_track_id(cx) == Some(*track_id)
@@ -258,6 +264,7 @@ impl Services {
             remote_server: Rc::new(RefCell::new(None)),
             remote_queue_cache: Rc::new(RefCell::new(None)),
             library_rev: Arc::new(AtomicU64::new(0)),
+            history_rev: Arc::new(AtomicU64::new(0)),
             lyrics_rev: Arc::new(AtomicU64::new(0)),
             remote_media,
             cache_fill: cx.new(|_| crate::cache_fill::CacheFill::default()),
@@ -726,6 +733,21 @@ fn apply_remote_command(cx: &mut App, command: pawse_remote::Command) {
             let tracks = library(cx).liked_tracks();
             queue_all(cx, tracks);
         }
+        pawse_remote::Command::PlayHistoryTrack {
+            track_id,
+            started_at,
+        } => {
+            let history = library(cx).play_history(HISTORY_LIMIT);
+            if let Some((tracks, index)) = history_queue(history, track_id, started_at) {
+                let tracks = tracks.into_iter().map(Rc::new).collect();
+                crate::track_list::replace_queue_and_play(tracks, index, QueueSource::Unknown, cx);
+            }
+        }
+        pawse_remote::Command::QueueHistoryTrack { track_id } => {
+            let history = library(cx).play_history(HISTORY_LIMIT);
+            let tracks = history.into_iter().map(|entry| entry.track).collect();
+            queue_one(cx, tracks, track_id);
+        }
         pawse_remote::Command::FindLyrics { track_id } => find_lyrics(cx, track_id),
     }
 }
@@ -910,6 +932,26 @@ pub fn queue_mutated(cx: &mut App) {
 pub fn publish_remote_lyrics_change(cx: &mut App) {
     cx.global::<Services>()
         .lyrics_rev
+        .fetch_add(1, Ordering::Relaxed);
+    publish_remote_state(cx);
+}
+
+/// What moves the web remote's Home and History without touching what `library_rev`
+/// covers: a saved play, and a server sync that only moved added dates.
+fn listening_changed(event: &LibraryEvent) -> bool {
+    match event {
+        LibraryEvent::HistoryChanged => true,
+        LibraryEvent::RemoteSyncFinished {
+            outcome: Ok(report),
+            ..
+        } => report.redated > 0,
+        _ => false,
+    }
+}
+
+fn publish_remote_history_change(cx: &mut App) {
+    cx.global::<Services>()
+        .history_rev
         .fetch_add(1, Ordering::Relaxed);
     publish_remote_state(cx);
 }
@@ -1113,6 +1155,7 @@ fn build_remote_state(cx: &mut App) -> pawse_remote::PlayerState {
     }
     let queue_rev = hasher.finish();
     let library_rev = services.library_rev.load(Ordering::Relaxed);
+    let history_rev = services.history_rev.load(Ordering::Relaxed);
     let lyrics_rev = services.lyrics_rev.load(Ordering::Relaxed);
 
     let cached = services
@@ -1144,6 +1187,7 @@ fn build_remote_state(cx: &mut App) -> pawse_remote::PlayerState {
             queue_index,
             queue_rev,
             library_rev,
+            history_rev,
             lyrics_rev,
             shuffle,
             repeat,
@@ -1172,6 +1216,7 @@ fn build_remote_state(cx: &mut App) -> pawse_remote::PlayerState {
         queue_index,
         queue_rev,
         library_rev,
+        history_rev,
         lyrics_rev,
         shuffle,
         repeat,
@@ -1241,4 +1286,24 @@ fn maybe_prefetch_next_track(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_play_or_moved_added_dates_reload_the_remote_home() {
+        let synced = |redated: usize| LibraryEvent::RemoteSyncFinished {
+            key: String::new(),
+            outcome: Ok(music_library::RemoteSyncReport {
+                redated,
+                ..Default::default()
+            }),
+        };
+        assert!(listening_changed(&LibraryEvent::HistoryChanged));
+        assert!(listening_changed(&synced(1)));
+        assert!(!listening_changed(&synced(0)));
+        assert!(!listening_changed(&LibraryEvent::QueueChanged));
+    }
 }

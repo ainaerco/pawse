@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use audio_engine::EngineEvent;
@@ -23,6 +22,7 @@ use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::albums_view::no_matches;
 use crate::library_views::cover_grid::{self, LIST_PAD_X};
+use crate::library_views::listening::{HISTORY_LIMIT, queue_order};
 use crate::library_views::track_row::{
     CoverTrackRow, TITLE_MIN_WIDTH, TrackListPrefs, TrackNames, build_haystacks, track_columns,
     unavailable_label,
@@ -37,7 +37,6 @@ use crate::track_list::{
     track_duration,
 };
 
-const HISTORY_LIMIT: usize = 5000;
 const TOP_PADDING: f32 = 12.;
 const HEADER_HEIGHT: f32 = 56.;
 const DAY_HEIGHT: f32 = 36.;
@@ -365,17 +364,6 @@ fn day_items(row_days: &[NaiveDate]) -> (Vec<Item>, Vec<NaiveDate>) {
     (items, days)
 }
 
-fn queue_order(ids: &[i64], clicked: usize) -> (Vec<usize>, usize) {
-    let mut seen = HashSet::with_capacity(ids.len());
-    let after: Vec<usize> = (clicked..ids.len())
-        .filter(|&ix| seen.insert(ids[ix]))
-        .collect();
-    let mut order: Vec<usize> = (0..clicked).filter(|&ix| seen.insert(ids[ix])).collect();
-    let index = order.len();
-    order.extend(after);
-    (order, index)
-}
-
 struct RowParams {
     border: Hsla,
     list_hover: Hsla,
@@ -577,18 +565,5 @@ mod tests {
         assert_eq!(day_label(day(5), day(5)), strings.today);
         assert_eq!(day_label(day(4), day(5)), strings.yesterday);
         assert!(day_label(day(3), day(5)).contains("2026"));
-    }
-
-    #[rstest::rstest]
-    #[case::from_the_top(0, &[0, 1, 3], 0)]
-    #[case::a_repeat_plays_on_from_where_it_was_clicked(2, &[1, 2, 3], 1)]
-    #[case::the_oldest(3, &[0, 1, 3], 2)]
-    fn the_queue_follows_the_clicked_row_and_drops_repeats(
-        #[case] clicked: usize,
-        #[case] order: &[usize],
-        #[case] index: usize,
-    ) {
-        let ids = [10, 20, 10, 30];
-        assert_eq!(queue_order(&ids, clicked), (order.to_vec(), index));
     }
 }
