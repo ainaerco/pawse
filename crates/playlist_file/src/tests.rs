@@ -295,6 +295,7 @@ fn a_playlist_outside_the_music_folder_keeps_absolute_paths() {
 #[rstest]
 #[case::hash("#1 Hits")]
 #[case::space(" Intro")]
+#[cfg_attr(windows, ignore = "a Windows folder name cannot hold a colon")]
 #[case::drive("D:Ream")]
 #[case::uri("file:x")]
 fn a_relative_entry_that_would_read_as_something_else_gets_a_dot(#[case] folder: &str) {

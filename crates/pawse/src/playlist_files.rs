@@ -307,7 +307,7 @@ mod tests {
         }
 
         fn write(&self, relative: &str, text: &str) -> PathBuf {
-            let path = self.music().join(relative);
+            let path: PathBuf = self.music().join(relative).components().collect();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, text).unwrap();
             path

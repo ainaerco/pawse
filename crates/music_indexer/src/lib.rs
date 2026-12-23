@@ -26,17 +26,21 @@ mod tests {
     }
 
     struct TempDir {
+        root: PathBuf,
         path: PathBuf,
     }
 
     impl TempDir {
         fn new() -> Self {
             let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path =
+            let root =
                 std::env::temp_dir().join(format!("pawse_test_{}_{}", std::process::id(), id));
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::remove_dir_all(&root);
+            // A level down: cover lookup reads the parent folder, and the temp
+            // directory holds whatever images other programs left there.
+            let path = root.join("library");
             std::fs::create_dir_all(&path).unwrap();
-            Self { path }
+            Self { root, path }
         }
 
         fn path(&self) -> &Path {
@@ -46,7 +50,7 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

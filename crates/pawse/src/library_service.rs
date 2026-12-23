@@ -2461,12 +2461,15 @@ mod tests {
         fn new() -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let folder = std::env::temp_dir().join(format!(
+            let root = std::env::temp_dir().join(format!(
                 "pawse-tag-service-{}-{}",
                 std::process::id(),
                 n
             ));
-            let _ = std::fs::remove_dir_all(&folder);
+            let _ = std::fs::remove_dir_all(&root);
+            // A level down: cover lookup reads the parent folder, and the temp
+            // directory holds whatever images other programs left there.
+            let folder = root.join("library");
             std::fs::create_dir_all(&folder).unwrap();
             let repo = SqliteLibrary::open_at(folder.join("library.db")).unwrap();
             Self { repo, folder }
@@ -2475,7 +2478,8 @@ mod tests {
         fn add_file(&self, name: &str, fixture: &str) -> PathBuf {
             let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
             let src = PathBuf::from(manifest).join("../../fixtures").join(fixture);
-            let dst = self.folder.join(name);
+            // Collecting the components gives the platform's separators, as a scan does.
+            let dst: PathBuf = self.folder.join(name).components().collect();
             std::fs::copy(&src, &dst).unwrap();
             dst
         }
