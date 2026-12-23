@@ -98,8 +98,10 @@ impl SignalTap {
         u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
-    /// Records samples that will be played later, in order. Called by the thread that fills
-    /// the ring buffer.
+    /// Records whole frames that will be played later, in order. Called by the thread that
+    /// fills the ring buffer, never while `drop_queued` runs. It follows the write into the
+    /// ring, so a callback can `play` those frames first; a `read` in between shows old
+    /// samples in their place for one picture.
     pub fn queue(&self, interleaved: &[f32]) {
         let channels = self.frame_size();
         let frames = interleaved.len() / channels;
@@ -146,6 +148,7 @@ impl SignalTap {
             .store(self.played.load(Ordering::Acquire), Ordering::Release);
     }
 
+    /// `queue` and `play` in one, for an output that sees samples only as it sends them.
     pub fn push(&self, interleaved: &[f32]) {
         self.queue(interleaved);
         self.play(interleaved.len());
