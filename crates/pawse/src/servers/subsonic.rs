@@ -1,8 +1,8 @@
 use music_library::RemoteSong;
 
 use super::{
-    PlaylistScope, RemoteError, RemotePlaylist, ServerClient, joined_genres, one_line, real_album,
-    real_artist, real_track_number, server_lyrics,
+    PlaylistScope, RemoteError, RemotePlaylist, ServerClient, added_at, joined_genres, one_line,
+    real_album, real_artist, real_track_number, server_lyrics,
 };
 
 const MAIN_KIND: &str = "main";
@@ -259,6 +259,7 @@ fn song(song: subsonic::Song) -> RemoteSong {
         cover_hash: None,
         start_offset_ms: None,
         gain_db: None,
+        added_at: song.created.as_deref().and_then(added_at),
     }
 }
 
@@ -317,8 +318,10 @@ mod tests {
             size: Some(4_000_000),
             bit_rate: Some(320),
             suffix: Some("flac".into()),
+            created: Some("2024-03-01T10:00:00.5Z".into()),
             ..Default::default()
         });
+        assert_eq!(converted.added_at, Some(1_709_287_200));
         assert_eq!(converted.duration_ms, Some(185_000));
         assert_eq!(converted.size, Some(4_000_000));
         assert_eq!(converted.bitrate_kbps, Some(320));

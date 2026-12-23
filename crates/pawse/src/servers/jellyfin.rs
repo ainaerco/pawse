@@ -1,8 +1,8 @@
 use music_library::RemoteSong;
 
 use super::{
-    PlaylistScope, RemoteError, RemotePlaylist, ServerClient, joined_genres, one_line, real_album,
-    real_artist, real_track_number, server_lyrics,
+    PlaylistScope, RemoteError, RemotePlaylist, ServerClient, added_at, joined_genres, one_line,
+    real_album, real_artist, real_track_number, server_lyrics,
 };
 
 const KNOWN_CONTAINERS: [&str; 14] = [
@@ -211,6 +211,7 @@ fn song(item: jellyfin::Item) -> RemoteSong {
         cover_key: item.cover_key().map(str::to_string),
         cover_hash: None,
         gain_db: item.normalization_gain.map(|gain| gain as f32),
+        added_at: item.date_created.as_deref().and_then(added_at),
         key: item.id,
         start_offset_ms: None,
     }

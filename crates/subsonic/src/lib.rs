@@ -82,6 +82,8 @@ pub struct Song {
     pub bit_rate: Option<u32>,
     #[serde(default, deserialize_with = "lenient::opt_text")]
     pub path: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_text")]
+    pub created: Option<String>,
     #[serde(default, deserialize_with = "lenient::list")]
     pub artists: Vec<Named>,
     #[serde(default, deserialize_with = "lenient::list")]

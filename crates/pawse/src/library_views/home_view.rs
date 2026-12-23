@@ -138,6 +138,10 @@ impl HomeView {
                 LibraryEvent::HistoryChanged
                 | LibraryEvent::TrackLikedChanged { .. }
                 | LibraryEvent::LikesImported { .. } => this.reload(cx),
+                LibraryEvent::RemoteSyncFinished {
+                    outcome: Ok(report),
+                    ..
+                } if report.redated > 0 => this.reload(cx),
                 _ => {}
             },
         );

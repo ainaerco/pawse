@@ -305,6 +305,24 @@ fn an_empty_search_falls_back_to_walking_albums_and_accepts_numeric_ids() {
 }
 
 #[test]
+fn a_song_carries_the_date_the_server_got_it() {
+    let stub = Stub::start(|_, params| {
+        let songs = if params["songOffset"] == "0" {
+            serde_json::json!([
+                {"id": "1", "title": "A", "created": "2024-03-01T10:00:00.5Z"},
+                {"id": "2", "title": "B"}
+            ])
+        } else {
+            serde_json::json!([])
+        };
+        ok(serde_json::json!({"searchResult3": {"song": songs}}))
+    });
+    let songs = stub.client("x").songs().unwrap();
+    assert_eq!(songs[0].created.as_deref(), Some("2024-03-01T10:00:00.5Z"));
+    assert_eq!(songs[1].created, None);
+}
+
+#[test]
 fn a_failure_mid_listing_fails_the_whole_listing() {
     let stub = Stub::start(|method, params| match method {
         "search3" if params["songOffset"] == "0" => {

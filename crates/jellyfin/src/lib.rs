@@ -9,7 +9,7 @@ const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PAGE_SIZE: usize = 500;
 const MAX_PAGES: usize = 10_000;
 const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
-const ITEM_FIELDS: &str = "MediaSources,Genres,Path";
+const ITEM_FIELDS: &str = "MediaSources,Genres,Path,DateCreated";
 const AUDIO_TYPE: &str = "Audio";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +71,8 @@ pub struct Item {
     pub album_primary_image_tag: Option<String>,
     #[serde(default, deserialize_with = "lenient::decimal")]
     pub normalization_gain: Option<f64>,
+    #[serde(default, deserialize_with = "lenient::opt_text")]
+    pub date_created: Option<String>,
 }
 
 impl Item {

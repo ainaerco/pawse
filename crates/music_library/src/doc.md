@@ -407,7 +407,10 @@ The Home tab and the History page read `plays` too (`pawse/src/library_views/doc
   scrobbling service, so without one every play would count for nothing. Imported plays
   have no `played_secs` and are covered by `qualified`.
 - "Added" is `media_items.created_at`, when this database first saw the item, not the
-  file's date: a first scan dates the whole library at once. Recently added takes an
+  file's date: a first scan dates the whole library at once. A server that says when it
+  got a song (`RemoteSong::added_at`) moves the date back at every listing, never forward,
+  so a server copy does not make an old local track new. That counts as `redated`, not as
+  `changed()`: the catalog does not hold the date, so it needs no rescan. Recently added takes an
   album's newest track. `Forgotten` takes its oldest and wants it before the cutoff, so
   a liked album just imported is not forgotten.
 - `play_history` keeps repeats and tracks that left the catalog (`available: false`), and
