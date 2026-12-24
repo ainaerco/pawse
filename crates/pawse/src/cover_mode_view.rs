@@ -284,8 +284,10 @@ fn placeholder_icon_size(w: f32, h: f32) -> f32 {
 enum SpectrumSlot {
     Off,
     Overlay,
+    OnCover,
     Below { gap: f32, height: f32 },
     Strip { height: f32 },
+    Around { reach: f32 },
 }
 
 impl SpectrumSlot {
@@ -293,6 +295,14 @@ impl SpectrumSlot {
         match self {
             SpectrumSlot::Strip { height } => Some(height),
             _ => None,
+        }
+    }
+
+    /// How far the slot reaches past the cover on every side.
+    fn reach(self) -> f32 {
+        match self {
+            SpectrumSlot::Around { reach } => reach,
+            _ => 0.,
         }
     }
 }
@@ -329,6 +339,7 @@ fn stack_layout(
     let spectrum = match spectrum.map(spectrum_view::placement) {
         None => SpectrumSlot::Off,
         Some(Placement::Overlay) => SpectrumSlot::Overlay,
+        Some(Placement::OnCover) => SpectrumSlot::OnCover,
         Some(Placement::Below(block)) => block
             .fit(avail_h - SPECTRUM_MARGIN_V * 2. - under, COVER_MIN_SIDE)
             .map_or(SpectrumSlot::Off, |height| SpectrumSlot::Below {
@@ -338,16 +349,31 @@ fn stack_layout(
         Some(Placement::Strip(block)) => block
             .fit(avail_h, COVER_MARGIN * 2. + under_max + COVER_MIN_SIDE)
             .map_or(SpectrumSlot::Off, |height| SpectrumSlot::Strip { height }),
+        Some(Placement::Around(block)) => block
+            .reach(
+                avail_w - SPECTRUM_MARGIN_V * 2.,
+                avail_h - SPECTRUM_MARGIN_V * 2. - under_max,
+                COVER_MIN_SIDE,
+            )
+            .map_or(SpectrumSlot::Off, |reach| SpectrumSlot::Around { reach }),
     };
     let strip_h = spectrum.strip_height().unwrap_or(0.);
+    let reach = spectrum.reach();
     let (margin_v, drop, block_h) = match spectrum {
         SpectrumSlot::Below { gap, height } => (SPECTRUM_MARGIN_V, 0., gap + height),
+        SpectrumSlot::Around { reach } => (SPECTRUM_MARGIN_V, 0., reach * 2.),
         _ if show_text => (COVER_MARGIN, COVER_GROUP_DROP, 0.),
         _ => (COVER_MARGIN, 0., 0.),
     };
     let max_w = (avail_w - COVER_MARGIN * 2.).max(COVER_MIN_SIDE);
     let max_h = (avail_h - strip_h - margin_v * 2. - under - block_h).max(COVER_MIN_SIDE);
-    let (cover_w, cover_h) = fit_cover_box(aspect, max_w, max_h);
+    let ring_max_w = avail_w - (SPECTRUM_MARGIN_V + reach) * 2.;
+    let cover_max_w = if reach > 0. {
+        ring_max_w.min(max_w)
+    } else {
+        max_w
+    };
+    let (cover_w, cover_h) = fit_cover_box(aspect, cover_max_w, max_h);
     let column_w = match spectrum {
         SpectrumSlot::Below { .. } => max_w.min(spectrum_view::WIDE_MAX_WIDTH).max(cover_w),
         _ => cover_w,
@@ -1121,8 +1147,16 @@ impl Render for CoverModeView {
         let strip_h = spectrum.strip_height();
         let progress_w = column_w * COVER_PROGRESS_W_FRAC;
         let wanted = self.active && spectrum != SpectrumSlot::Off;
-        self.spectrum
-            .update(cx, |spectrum, cx| spectrum.set_wanted(wanted, cx));
+        let shown_cover = self
+            .full_cover
+            .clone()
+            .or_else(|| self.large_cover.clone())
+            .filter(|_| wanted);
+        self.spectrum.update(cx, |view, cx| {
+            view.set_reach(spectrum.reach());
+            view.set_cover(shown_cover);
+            view.set_wanted(wanted, cx);
+        });
 
         let bar = show_bar.then(|| {
             let row = self.controls_row(bar_colors, play_icon, play_label, show_controls, cx);
@@ -1154,13 +1188,27 @@ impl Render for CoverModeView {
             ),
             _ => None,
         };
-        let spectrum_overlay = (spectrum == SpectrumSlot::Overlay).then(|| {
+        let overlay_share = match spectrum {
+            SpectrumSlot::Overlay => Some(spectrum_view::COVER_FRACTION),
+            SpectrumSlot::OnCover => Some(1.),
+            _ => None,
+        };
+        let spectrum_overlay = overlay_share.map(|share| {
             div()
                 .absolute()
                 .left_0()
                 .bottom_0()
                 .w(px(cover_w))
-                .h(px(cover_h * spectrum_view::COVER_FRACTION))
+                .h(px(cover_h * share))
+                .child(self.spectrum.clone())
+        });
+
+        let spectrum_ring = (spectrum.reach() > 0.).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
                 .child(self.spectrum.clone())
         });
 
@@ -1270,13 +1318,20 @@ impl Render for CoverModeView {
                     .justify_center()
                     .pt(px(drop))
                     .when_some(strip_h, |d, height| d.pb(px(height)))
-                    .child(match spectrum_overlay {
-                        Some(overlay) => div()
+                    .child(match (spectrum_overlay, spectrum_ring) {
+                        (Some(overlay), _) => div()
                             .relative()
                             .flex_shrink_0()
                             .child(cover_square)
                             .child(overlay),
-                        None => cover_square,
+                        // Under the cover: a tilted or sliding one passes over the ring.
+                        (None, Some(ring)) => div()
+                            .relative()
+                            .flex_shrink_0()
+                            .p(px(spectrum.reach()))
+                            .child(ring)
+                            .child(cover_square),
+                        (None, None) => cover_square,
                     })
                     .when(show_text, |d| {
                         let mut row = h_flex()
@@ -1420,7 +1475,13 @@ mod tests {
 
     #[test]
     fn every_block_takes_the_same_width() {
-        for style in [SpectrumStyle::Zones, SpectrumStyle::Analyzer] {
+        for style in [
+            SpectrumStyle::Zones,
+            SpectrumStyle::Analyzer,
+            SpectrumStyle::Bars,
+            SpectrumStyle::Led,
+            SpectrumStyle::Mirror,
+        ] {
             let layout = stack_layout(1400., 900., Some(1.), Some(style), 76., 76., true);
             assert!(
                 matches!(layout.spectrum, SpectrumSlot::Below { .. }),
@@ -1428,6 +1489,66 @@ mod tests {
             );
             assert_eq!(layout.column_w, spectrum_view::WIDE_MAX_WIDTH, "{style:?}");
             assert!(layout.cover_w < layout.column_w, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn a_ring_has_room_around_the_cover_whatever_its_shape() {
+        let style = SpectrumStyle::Rays;
+        for (w, h) in [(1400., 900.), (700., 1200.), (420., 420.), (3000., 1600.)] {
+            for aspect in [None, Some(1.), Some(2.4), Some(0.5)] {
+                let layout = stack_layout(w, h, aspect, Some(style), 76., 136., true);
+                let SpectrumSlot::Around { reach } = layout.spectrum else {
+                    panic!("{w}×{h}: {layout:?}");
+                };
+                let margin = super::SPECTRUM_MARGIN_V * 2. - 1e-2;
+                assert!(layout.cover_w + reach * 2. + margin <= w, "{layout:?}");
+                assert!(
+                    layout.cover_h + reach * 2. + margin + 76. <= h,
+                    "{layout:?}"
+                );
+                assert!(
+                    layout.cover_w.max(layout.cover_h) >= super::COVER_MIN_SIDE - 1e-2,
+                    "{layout:?}"
+                );
+                assert_eq!(layout.column_w, layout.cover_w);
+            }
+        }
+    }
+
+    #[test]
+    fn the_circle_takes_no_room_from_the_cover() {
+        for (w, h) in [(1400., 900.), (420., 420.), (200., 900.)] {
+            let with = |style| stack_layout(w, h, Some(1.), style, 76., 136., true);
+            let (circle, off) = (with(Some(SpectrumStyle::Circle)), with(None));
+            assert_eq!(circle.spectrum, SpectrumSlot::OnCover);
+            assert_eq!(
+                (circle.cover_w, circle.cover_h, circle.drop),
+                (off.cover_w, off.cover_h, off.drop)
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_that_would_squeeze_the_cover_is_left_out() {
+        for (w, h) in [(1400., 300.), (200., 900.)] {
+            assert_eq!(
+                stack_layout(w, h, Some(1.), Some(SpectrumStyle::Rays), 76., 136., true),
+                stack_layout(w, h, Some(1.), None, 76., 136., true)
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_keeps_its_depth_while_the_control_bar_slides() {
+        for avail_h in [340., 380., 1000.] {
+            let slot = |under| {
+                let style = Some(SpectrumStyle::Rays);
+                stack_layout(1400., avail_h, Some(1.), style, under, 106., true).spectrum
+            };
+            for step in 0..=10 {
+                assert_eq!(slot(46. + 6. * step as f32), slot(46.), "{avail_h}");
+            }
         }
     }
 

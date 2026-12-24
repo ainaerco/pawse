@@ -11,7 +11,7 @@ use crate::library_service::LibraryEvent;
 use crate::playback_status::StatusChanged;
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, ThemeChoice, apply_theme};
-use color::to_oklch;
+use color::{Oklch, to_oklch};
 use palette::palette_from_thumbnail;
 use scheme::{LIGHT_COVER, MIN_TINT_STRENGTH, Tint, anchors, matches, mix, relit, tinted};
 
@@ -27,6 +27,7 @@ pub struct CoverSkin {
     live: ThemeColor,
     cover_l: Option<f32>,
     current: Tint,
+    main: Vec<Oklch>,
     cover_art_id: Option<i64>,
     evaluated: bool,
     _task: Option<Task<()>>,
@@ -64,6 +65,14 @@ pub fn reapply(cx: &mut App) {
         let current = this.current;
         this.apply(this.cover_l, current, false, cx);
     });
+}
+
+/// The current cover's main colours, the most prominent first; `None` while the dynamic theme
+/// is off and for a cover without colour.
+pub fn main_colors(cx: &App) -> Option<&[Oklch]> {
+    let skin = cx.try_global::<Handle>()?.0.upgrade()?;
+    let main = skin.read(cx).main.as_slice();
+    (!main.is_empty()).then_some(main)
 }
 
 fn fade_frames(from: ThemeColor, to: ThemeColor) -> Vec<ThemeColor> {
@@ -123,6 +132,7 @@ impl CoverSkin {
             live: Theme::global(cx).colors,
             cover_l: None,
             current: Tint::none(),
+            main: Vec::new(),
             cover_art_id: None,
             evaluated: false,
             _task: None,
@@ -139,6 +149,7 @@ impl CoverSkin {
 
     fn forget(&mut self) {
         self.current = Tint::none();
+        self.main.clear();
         self.cover_l = None;
         self.cover_art_id = None;
         self.evaluated = false;
@@ -267,6 +278,7 @@ impl CoverSkin {
                     target.strength,
                     cover_l.unwrap_or_default()
                 );
+                this.main = palette.map(|palette| palette.main).unwrap_or_default();
                 this.apply(cover_l, target, animate, cx);
             });
         }));
@@ -278,6 +290,7 @@ impl CoverSkin {
         }
         self.cover_art_id = None;
         self.evaluated = false;
+        self.main.clear();
         let target = self.current.faded();
         self.apply(None, target, animate, cx);
     }
