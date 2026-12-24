@@ -15,13 +15,15 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_backdrop;
-use crate::cover_tilt::{self, CoverTilt};
+use crate::cover_layers::{self, CoverLayers, LayeredCover};
+use crate::cover_tilt::{self, CoverTilt, TuningPanel};
 use crate::cover_volume::CoverVolume;
 use crate::footer::{ToggleLyricsEvent, ToggleQueueEvent};
 use crate::library_service::LibraryEvent;
 use crate::localization::tr;
 use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
 use crate::playback_status::StatusChanged;
+use crate::servers::RemoteError;
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, SpectrumStyle};
 use crate::spectrum_view::{self, Placement, SpectrumView};
@@ -30,6 +32,7 @@ use crate::track_progress_slider::TrackProgressSlider;
 
 pub const COVER_RADIUS: f32 = 12.;
 const COVER_MARGIN: f32 = 40.;
+const TUNING_INSET: f32 = 12.;
 const COVER_MIN_SIDE: f32 = 120.;
 const COVER_TEXT_GAP: f32 = 16.;
 const COVER_TEXT_LINE: f32 = 30.;
@@ -62,6 +65,10 @@ pub struct CoverModeView {
     track_path: Option<String>,
     large_cover: Option<Arc<RenderImage>>,
     full_cover: Option<Arc<RenderImage>>,
+    /// The layers `full_cover` is stacked from, for a layered cover.
+    layers: Option<Arc<CoverLayers>>,
+    /// The cover already looked through for layers.
+    layers_checked: Option<i64>,
     cover_aspect: Option<f32>,
     prev_large_cover: Option<Arc<RenderImage>>,
     prev_full_cover: Option<Arc<RenderImage>>,
@@ -88,12 +95,14 @@ pub struct CoverModeView {
     controls_held: bool,
     spectrum: Entity<SpectrumView>,
     tilt: Entity<CoverTilt>,
+    tuning: Entity<TuningPanel>,
     ink_thumb: Option<usize>,
     cover_volume: Entity<CoverVolume>,
     progress: Entity<TrackProgressSlider>,
     _full_cover_task: Option<Task<()>>,
     remote_cover_task: Option<Task<()>>,
     remote_cover_wanted: bool,
+    layers_task: Option<Task<()>>,
     _slide_task: Option<Task<()>>,
     _engine_subscription: Subscription,
     _status_subscription: Subscription,
@@ -199,6 +208,34 @@ impl FullCoverSource {
         } else {
             cx.background_executor().spawn(async move { load() })
         }
+    }
+
+    /// The cover's layers, if its picture carries any. A server is asked for the original
+    /// file: a scaled copy has lost them.
+    fn load_layers(
+        self,
+        track_path: Option<String>,
+        cx: &App,
+    ) -> Task<Result<Option<LayeredCover>, RemoteError>> {
+        let Self { source, remote } = self;
+        let Some((source_id, key)) = remote else {
+            return cx.background_executor().spawn(async move {
+                Ok(
+                    music_indexer::metadata::load_cover_from_source(source, track_path.as_deref())
+                        .and_then(|bytes| cover_layers::decode(&bytes)),
+                )
+            });
+        };
+        let media = cx.global::<Services>().remote_media.clone();
+        cx.background_executor()
+            .spawn(net_runtime::unblock(move || {
+                media
+                    .original_cover(source_id, &key, cover_layers::holds_archive)
+                    .inspect_err(|e| {
+                        log::warn!("cover view: original of server cover {key}: {e:?}")
+                    })
+                    .map(|bytes| bytes.and_then(|bytes| cover_layers::decode(&bytes)))
+            }))
     }
 }
 
@@ -490,6 +527,7 @@ impl CoverModeView {
         });
         let spectrum = cx.new(SpectrumView::new);
         let tilt = cx.new(|_| CoverTilt::default());
+        let tuning = cx.new(|cx| TuningPanel::new(tilt.clone(), cx));
         let tilt_subscription = cx.observe(&tilt, |_, _, cx| cx.notify());
 
         let is_playing = cx
@@ -506,6 +544,8 @@ impl CoverModeView {
             track_path: None,
             large_cover: None,
             full_cover: None,
+            layers: None,
+            layers_checked: None,
             cover_aspect: None,
             prev_large_cover: None,
             prev_full_cover: None,
@@ -532,12 +572,14 @@ impl CoverModeView {
             controls_held: false,
             spectrum,
             tilt,
+            tuning,
             ink_thumb: None,
             cover_volume,
             progress,
             _full_cover_task: None,
             remote_cover_task: None,
             remote_cover_wanted: false,
+            layers_task: None,
             _slide_task: None,
             _engine_subscription: engine_subscription,
             _status_subscription: status_subscription,
@@ -963,6 +1005,8 @@ impl CoverModeView {
             self.large_cover = new_thumb;
             if self.full_cover.is_none() {
                 self.load_full_cover(cx);
+            } else {
+                self.load_layers(cx);
             }
         }
         self.queue_index = index;
@@ -982,6 +1026,8 @@ impl CoverModeView {
         self.release_prev_cover(cx);
         self.prev_large_cover = self.large_cover.take();
         self.prev_full_cover = self.full_cover.take();
+        self.layers = None;
+        self.layers_checked = None;
         self.slide_forward = match (self.queue_index, new_index) {
             (Some(old), Some(new)) => new >= old,
             _ => true,
@@ -1014,6 +1060,8 @@ impl CoverModeView {
 
     fn release_full_cover(&mut self, cx: &mut Context<Self>) {
         self.cover_aspect = None;
+        self.layers = None;
+        self.layers_checked = None;
         if let Some(old) = self.full_cover.take() {
             drop_atlas_tile(old, cx);
         }
@@ -1061,6 +1109,7 @@ impl CoverModeView {
                 {
                     view.full_cover = Some(image);
                     view.cover_aspect = aspect;
+                    view.load_layers(cx);
                     cx.notify();
                 }
                 if is_remote
@@ -1077,6 +1126,49 @@ impl CoverModeView {
         } else {
             self._full_cover_task = Some(task);
         }
+    }
+
+    /// Looks through the shown cover for layers, once it is on screen. One search runs at a
+    /// time, as it can be a download of the whole original; a cover that comes up meanwhile
+    /// is looked through when it ends.
+    fn load_layers(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.cover_art_id else {
+            return;
+        };
+        if self.layers_task.is_some() || self.layers_checked == Some(id) || cx.reduce_motion() {
+            return;
+        }
+        let load = FullCoverSource::of(id, cx).load_layers(self.track_path.clone(), cx);
+        self.layers_task = Some(cx.spawn(async move |this, cx| {
+            let found = load.await;
+            let _ = this.update(cx, |view, cx| {
+                view.layers_task = None;
+                if !view.active || view.full_cover.is_none() {
+                    return;
+                }
+                if view.cover_art_id != Some(id) {
+                    view.load_layers(cx);
+                    return;
+                }
+                // After a failure the next track of the album asks again.
+                let Ok(found) = found else {
+                    return;
+                };
+                if let Some(LayeredCover {
+                    flat,
+                    aspect,
+                    layers,
+                }) = found
+                {
+                    view.release_full_cover(cx);
+                    view.full_cover = Some(flat);
+                    view.cover_aspect = Some(aspect);
+                    view.layers = Some(layers);
+                    cx.notify();
+                }
+                view.layers_checked = Some(id);
+            });
+        }));
     }
 }
 
@@ -1268,9 +1360,10 @@ impl Render for CoverModeView {
                     ),
             )
         } else {
+            let layers = self.layers.clone();
             let picture = full_img.clone().or_else(|| thumb_img.clone());
             let frame = self.tilt.update(cx, |tilt, cx| {
-                tilt.frame(picture, cover_w, cover_h, COVER_RADIUS, window, cx)
+                tilt.frame(picture, layers, cover_w, cover_h, COVER_RADIUS, window, cx)
             });
             // After `frame`, which steps the pose the shadow is cast from.
             let shadow = self.tilt.update(cx, |tilt, cx| {
@@ -1427,6 +1520,13 @@ impl Render for CoverModeView {
                 .absolute()
                 .size_full()
             })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(TUNING_INSET))
+                    .left(px(TUNING_INSET))
+                    .child(self.tuning.clone()),
+            )
     }
 }
 

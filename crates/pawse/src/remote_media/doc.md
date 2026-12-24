@@ -58,6 +58,9 @@ opening a track for playback, saving or moving albums, the cache group in Settin
   `remote_sync` does not ask: a key the server has no picture for keeps the server's
   placeholder as its thumbnail, as in the server's own UI.
 
+- `original_cover(source_id, key, wanted)` → `ServerClient::original_cover`; the default is
+  "none".
+
 ## For the sound analysis
 
 `similar_tracks` reads server tracks without touching what was cached for listening:

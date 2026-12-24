@@ -21,6 +21,7 @@ pub mod cache_settings;
 pub mod cast;
 pub mod cover_art_cache;
 pub mod cover_backdrop;
+pub mod cover_layers;
 pub mod cover_mode_view;
 pub mod cover_skin;
 pub mod cover_tilt;

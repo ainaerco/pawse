@@ -1,4 +1,5 @@
 mod shadow;
+mod tuning;
 mod warp;
 
 use std::sync::Arc;
@@ -9,17 +10,39 @@ use gpui::{
     Pixels, Point, RenderImage, Size, Styled, Task, Window, canvas, img, px,
 };
 
+pub use self::tuning::TuningPanel;
 use self::warp::{Card, Pose, Source};
 use crate::cover_art_cache::drop_atlas_tile;
+use crate::cover_layers::{self, CoverLayers};
 
 /// Longest side of the card the CPU draws, in device pixels; a larger cover is stretched.
-const MAX_SIDE: f32 = 1280.;
+pub const MAX_SIDE: f32 = 1280.;
 /// The prepared copy is redone once the card's size is this far from it.
 const RESIZE_TOLERANCE: f32 = 0.2;
 const FOLLOW_TAU: f32 = 0.09;
 const SETTLE_TAU: f32 = 0.16;
 const DT_MAX: f32 = 0.05;
 const EPS: f32 = 0.002;
+
+/// Rotation at full deflection, radians (6.3°).
+const DEFAULT_ANGLE: f32 = 0.11;
+/// Distance between the front and the back layer, in long sides of the cover.
+const DEFAULT_DEPTH: f32 = 0.5;
+
+#[derive(Clone, Copy)]
+struct Tuning {
+    depth: f32,
+    angle: f32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            depth: DEFAULT_DEPTH,
+            angle: DEFAULT_ANGLE,
+        }
+    }
+}
 
 struct Prepared {
     origin: Arc<RenderImage>,
@@ -53,6 +76,7 @@ pub struct CoverTilt {
     pose: Pose,
     stepped_at: Option<Instant>,
     system_reduced: bool,
+    tuning: Tuning,
     prepared: Option<Prepared>,
     preparing: Option<(Arc<RenderImage>, Task<()>)>,
     drawn: Option<Drawn>,
@@ -94,30 +118,77 @@ fn pointer_from(
     )
 }
 
-/// A copy of `origin` cropped to the card's shape and scaled to its size.
-fn prepare(origin: &RenderImage, width: u32, height: u32) -> Option<Source> {
-    let size = origin.size(0);
-    let (w, h) = (size.width.0.max(0) as u32, size.height.0.max(0) as u32);
-    let view = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, origin.as_bytes(0)?)?;
+type View<'a> = image::ImageBuffer<image::Rgba<u8>, &'a [u8]>;
+
+/// `picture` cropped to the card's shape and scaled to its size.
+fn fit(picture: &View, width: u32, height: u32) -> image::RgbaImage {
+    let (w, h) = picture.dimensions();
     let scale = (w as f32 / width as f32).min(h as f32 / height as f32);
     let crop_w = ((width as f32 * scale).round() as u32).clamp(1, w);
     let crop_h = ((height as f32 * scale).round() as u32).clamp(1, h);
     let cropped =
-        image::imageops::crop_imm(&view, (w - crop_w) / 2, (h - crop_h) / 2, crop_w, crop_h);
-    let scaled = image::imageops::resize(
+        image::imageops::crop_imm(picture, (w - crop_w) / 2, (h - crop_h) / 2, crop_w, crop_h);
+    image::imageops::resize(
         &*cropped,
         width,
         height,
         image::imageops::FilterType::Triangle,
-    );
+    )
+}
+
+/// The cover at the card's size: its `layers`, or `origin` as the only one.
+fn prepare(
+    origin: &RenderImage,
+    layers: Option<&CoverLayers>,
+    width: u32,
+    height: u32,
+) -> Option<Source> {
+    let fitted = match layers {
+        Some(layers) => layers
+            .images
+            .iter()
+            .map(|layer| {
+                let view = View::from_raw(layer.width(), layer.height(), layer.as_raw())?;
+                Some(fit(&view, width, height).into_raw())
+            })
+            .collect::<Option<_>>()?,
+        None => {
+            let size = origin.size(0);
+            let (w, h) = (size.width.0.max(0) as u32, size.height.0.max(0) as u32);
+            let mut only = fit(&View::from_raw(w, h, origin.as_bytes(0)?)?, width, height);
+            cover_layers::premultiply(&mut only);
+            vec![only.into_raw()]
+        }
+    };
     Some(Source {
         width: width as usize,
         height: height as usize,
-        pixels: scaled.into_raw(),
+        layers: fitted,
     })
 }
 
 impl CoverTilt {
+    fn set_depth(&mut self, depth: f32, cx: &mut Context<Self>) {
+        self.tuning.depth = depth;
+        cx.notify();
+    }
+
+    fn set_angle(&mut self, angle: f32, cx: &mut Context<Self>) {
+        self.tuning.angle = angle;
+        cx.notify();
+    }
+
+    fn card(&self, width: f32, height: f32, radius: f32) -> Card {
+        let Tuning { depth, angle } = self.tuning;
+        Card {
+            width,
+            height,
+            radius,
+            angle,
+            spread: warp::spread(depth, angle),
+        }
+    }
+
     fn point_at(&mut self, pointer: Option<(f32, f32)>, cx: &mut Context<Self>) {
         if self.pointer == pointer {
             return;
@@ -166,11 +237,7 @@ impl CoverTilt {
         radius: f32,
         cx: &mut Context<Self>,
     ) -> Arc<RenderImage> {
-        let card = Card {
-            width,
-            height,
-            radius,
-        };
+        let card = self.card(width, height, radius);
         if let Some(drawn) = &self.drawn_shadow
             && drawn.card == card
             && drawn.pose == self.pose
@@ -191,10 +258,13 @@ impl CoverTilt {
     }
 
     /// Steps the motion and draws the card for a cover box of `width` × `height`. Call
-    /// from the render of the view that shows `layer`.
+    /// from the render of the view that shows `layer`. `layers` belong to `cover`, which
+    /// shows them stacked.
+    #[allow(clippy::too_many_arguments)]
     pub fn frame(
         &mut self,
         cover: Option<Arc<RenderImage>>,
+        layers: Option<Arc<CoverLayers>>,
         width: f32,
         height: f32,
         radius: f32,
@@ -223,12 +293,12 @@ impl CoverTilt {
 
         let device = window.scale_factor();
         let scale = device * (MAX_SIDE / (width.max(height) * device)).min(1.);
-        let card = Card {
-            width: (width * scale).round(),
-            height: (height * scale).round(),
-            radius: radius * scale,
-        };
-        self.ensure_prepared(&cover, card, cx);
+        let card = self.card(
+            (width * scale).round(),
+            (height * scale).round(),
+            radius * scale,
+        );
+        self.ensure_prepared(&cover, layers, card, cx);
         let Some(source) = self
             .prepared
             .as_ref()
@@ -283,7 +353,13 @@ impl CoverTilt {
         }
     }
 
-    fn ensure_prepared(&mut self, cover: &Arc<RenderImage>, card: Card, cx: &mut Context<Self>) {
+    fn ensure_prepared(
+        &mut self,
+        cover: &Arc<RenderImage>,
+        layers: Option<Arc<CoverLayers>>,
+        card: Card,
+        cx: &mut Context<Self>,
+    ) {
         let fits = self.prepared.as_ref().is_some_and(|p| {
             Arc::ptr_eq(&p.origin, cover)
                 && (p.source.width as f32 - card.width).abs() <= card.width * RESIZE_TOLERANCE
@@ -300,7 +376,7 @@ impl CoverTilt {
         let (width, height) = (card.width.max(1.) as u32, card.height.max(1.) as u32);
         let load = cx.background_executor().spawn({
             let origin = origin.clone();
-            async move { prepare(&origin, width, height) }
+            async move { prepare(&origin, layers.as_deref(), width, height) }
         });
         let task = cx.spawn({
             let origin = origin.clone();
@@ -401,8 +477,16 @@ mod tests {
     #[test]
     fn a_copy_takes_the_shape_of_the_card() {
         let origin = RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(200, 100))]);
-        let source = prepare(&origin, 50, 50).unwrap();
+        let source = prepare(&origin, None, 50, 50).unwrap();
         assert_eq!((source.width, source.height), (50, 50));
-        assert_eq!(source.pixels.len(), 50 * 50 * 4);
+        assert_eq!(source.layers.len(), 1);
+        assert_eq!(source.layers[0].len(), 50 * 50 * 4);
+
+        let layers = CoverLayers {
+            images: vec![image::RgbaImage::new(200, 100); 3],
+        };
+        let source = prepare(&origin, Some(&layers), 50, 50).unwrap();
+        assert_eq!(source.layers.len(), 3);
+        assert!(source.layers.iter().all(|l| l.len() == 50 * 50 * 4));
     }
 }

@@ -208,6 +208,15 @@ pub trait ServerClient: Send + Sync {
         start: u64,
         end: Option<u64>,
     ) -> Result<server_http::RangeBody, RemoteError>;
+    /// The unscaled file of the picture under `key`, or of its album's, whichever `wanted`
+    /// takes first. `None` when neither does, or the server cannot send the file.
+    fn original_cover(
+        &self,
+        _key: &str,
+        _wanted: fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        Ok(None)
+    }
     fn is_placeholder_cover(&self, _bytes: &[u8]) -> bool {
         false
     }

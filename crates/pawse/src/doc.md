@@ -54,6 +54,7 @@ Playback and now playing:
   `track_progress_slider.rs` — progress slider, labels, keyboard seek.
   `play_button.rs`, `prev_button.rs`, `next_button.rs`, `shuffle_button.rs`,
   `repeat_button.rs` — the transport buttons.
+- `cover_layers.rs` — reads the layers zipped onto a cover picture (`cover_tilt/doc.md`).
 - `cover_mode_view.rs` — fullscreen cover. `cover_backdrop.rs` — blurred cover behind the
   window, translucent chrome colors. `cover_volume.rs` / `volume.rs` — popup (cover mode,
   narrow footer, mini player with `fit_window`: deferred, kept inside the window) / footer
@@ -705,6 +706,11 @@ Integrations:
   the server gives nothing (or `HttpMedia::cover` turned its placeholder into `NotFound`,
   `remote_media/doc.md`), the file fallback runs, else the thumbnail stays with a logged
   warning. With no full layer the view asks again at the next track of the same album.
+- Once the full-size cover is up, `load_layers` looks for layers in the original picture
+  (`cover_tilt/doc.md`, "Layered covers"): a local one is read again, a Subsonic server is
+  asked for the unscaled file, which costs one more download per cover (up to three when
+  the song has a picture of its own). One search runs at a time; none with reduced motion. A layered
+  cover's `full_cover` is its layers stacked, so it matches the tilted card.
 - With the chrome hidden the view shows the caption (title · artists, clickable), the
   optional progress bar and a control bar that slides in on a mouse move over the cover
   area (the view's own `on_mouse_move`, so it follows gpui's hit test; a move over the

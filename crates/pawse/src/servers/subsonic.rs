@@ -54,6 +54,22 @@ impl ServerClient for Subsonic {
         self.0.cover_art(key, max_size).map_err(error)
     }
 
+    fn original_cover(
+        &self,
+        key: &str,
+        wanted: fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        let own = self.0.original_cover(key).map_err(error)?;
+        if wanted(&own) {
+            return Ok(Some(own));
+        }
+        let Some(album) = self.0.album_cover_id(key).map_err(error)? else {
+            return Ok(None);
+        };
+        let shared = self.0.original_cover(&album).map_err(error)?;
+        Ok(wanted(&shared).then_some(shared))
+    }
+
     fn is_placeholder_cover(&self, bytes: &[u8]) -> bool {
         subsonic::is_placeholder_cover(bytes)
     }

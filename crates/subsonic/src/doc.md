@@ -60,6 +60,10 @@ classification, ranges, lenient JSON and `redact` (`server_http/src/doc.md`).
 
 - `cover_art(id, max_size)` sends `size` so the server scales: without it Navidrome sends the
   original embedded picture for every track.
+- `original_cover(id)` sends no `size`: Navidrome then sends the file untouched, including a
+  zip appended to it (layered covers, `pawse/src/cover_tilt/doc.md`).
+- Navidrome gives a song with an embedded picture the cover id `mf-<song>`, which never leads
+  to the album's `cover.jpg`; `album_cover_id` finds the album's id (`al-<album>`) for it.
 - Navidrome serves its placeholder (a blue vinyl) as HTTP 200 when a cover cannot be served
   right now; for a size it has not scaled yet it can be the placeholder while a smaller size
   still works, and the next request usually succeeds. `cover_art` returns the picture as is;

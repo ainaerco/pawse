@@ -48,6 +48,13 @@ pub trait SourceMedia: Send + Sync {
     ) -> Result<PathBuf, String>;
     fn prefetch(&self, reference: &RemoteRef, dest: &Path) -> Result<KeepAlive, String>;
     fn cover(&self, key: &str, max_size: u32) -> Result<Vec<u8>, RemoteError>;
+    fn original_cover(
+        &self,
+        _key: &str,
+        _wanted: fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        Ok(None)
+    }
     fn lyrics(&self, _reference: &RemoteRef) -> Result<Option<lyrics::Lyrics>, RemoteError> {
         Ok(None)
     }
@@ -125,6 +132,18 @@ impl RemoteMedia {
         source
             .ok_or_else(|| RemoteError::NotFound(format!("source {source_id} is not configured")))?
             .cover(key, max_size)
+    }
+
+    pub fn original_cover(
+        &self,
+        source_id: i64,
+        key: &str,
+        wanted: fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        let source = self.sources.read().unwrap().get(&source_id).cloned();
+        source
+            .ok_or_else(|| RemoteError::NotFound(format!("source {source_id} is not configured")))?
+            .original_cover(key, wanted)
     }
 
     pub fn lyrics(&self, locator: &str) -> Result<Option<lyrics::Lyrics>, RemoteError> {

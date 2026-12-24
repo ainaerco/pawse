@@ -70,6 +70,14 @@ impl SourceMedia for HttpMedia {
         Ok(bytes)
     }
 
+    fn original_cover(
+        &self,
+        key: &str,
+        wanted: fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        self.client.original_cover(key, wanted)
+    }
+
     fn lyrics(&self, reference: &RemoteRef) -> Result<Option<lyrics::Lyrics>, RemoteError> {
         self.client.lyrics(&reference.key)
     }
