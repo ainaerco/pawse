@@ -255,6 +255,11 @@ pub enum SpectrumStyle {
     Silhouette,
     Zones,
     Analyzer,
+    Bars,
+    Led,
+    Mirror,
+    Rays,
+    Circle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -300,7 +305,7 @@ impl SpectrumSmoothing {
         match self {
             SpectrumSmoothing::Auto => match style {
                 SpectrumStyle::Cover | SpectrumStyle::Silhouette => 1.0 / 3.0,
-                SpectrumStyle::Zones | SpectrumStyle::Analyzer => 1.0 / 6.0,
+                _ => 1.0 / 6.0,
             },
             SpectrumSmoothing::Third => 1.0 / 3.0,
             SpectrumSmoothing::Sixth => 1.0 / 6.0,
@@ -629,6 +634,14 @@ pub struct UserSettings {
     pub spectrum_smoothing: SpectrumSmoothing,
     #[serde(default)]
     pub spectrum_frame_rate: SpectrumFrameRate,
+    #[serde(default)]
+    pub spectrum_color_by_frequency: bool,
+    #[serde(default)]
+    pub spectrum_shade_by_level: bool,
+    #[serde(default = "default_true")]
+    pub spectrum_peak_caps: bool,
+    #[serde(default)]
+    pub spectrum_edge_colors: bool,
     #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
@@ -788,6 +801,10 @@ impl Default for UserSettings {
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
+            spectrum_color_by_frequency: false,
+            spectrum_shade_by_level: false,
+            spectrum_peak_caps: true,
+            spectrum_edge_colors: false,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -1857,6 +1874,42 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn spectrum_color_by_frequency(&self) -> bool {
+        self.settings.spectrum_color_by_frequency
+    }
+
+    pub fn set_spectrum_color_by_frequency(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_color_by_frequency = on;
+        self.save()
+    }
+
+    pub fn spectrum_shade_by_level(&self) -> bool {
+        self.settings.spectrum_shade_by_level
+    }
+
+    pub fn set_spectrum_shade_by_level(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_shade_by_level = on;
+        self.save()
+    }
+
+    pub fn spectrum_peak_caps(&self) -> bool {
+        self.settings.spectrum_peak_caps
+    }
+
+    pub fn set_spectrum_peak_caps(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_peak_caps = on;
+        self.save()
+    }
+
+    pub fn spectrum_edge_colors(&self) -> bool {
+        self.settings.spectrum_edge_colors
+    }
+
+    pub fn set_spectrum_edge_colors(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_edge_colors = on;
+        self.save()
+    }
+
     pub fn spectrum_frame_rate(&self) -> SpectrumFrameRate {
         self.settings.spectrum_frame_rate
     }
@@ -2429,6 +2482,51 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_styles_survive_a_restart_under_fixed_names() {
+        for (style, name) in [
+            (SpectrumStyle::Cover, "cover"),
+            (SpectrumStyle::Silhouette, "silhouette"),
+            (SpectrumStyle::Zones, "zones"),
+            (SpectrumStyle::Analyzer, "analyzer"),
+            (SpectrumStyle::Bars, "bars"),
+            (SpectrumStyle::Led, "led"),
+            (SpectrumStyle::Mirror, "mirror"),
+            (SpectrumStyle::Rays, "rays"),
+            (SpectrumStyle::Circle, "circle"),
+        ] {
+            let path = tmp_settings_path();
+            let mut store = SettingsStore::load_from(path.clone());
+            store.set_spectrum_style(style).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(saved["spectrum_style"], name);
+            assert_eq!(
+                SettingsStore::load_from(path.clone()).spectrum_style(),
+                style
+            );
+            cleanup(&path);
+        }
+        assert_eq!(SpectrumStyle::default(), SpectrumStyle::Silhouette);
+    }
+
+    #[test]
+    fn spectrum_colours_follow_the_level_until_switched_and_stay_switched() {
+        let path = tmp_settings_path();
+        let mut store = SettingsStore::load_from(path.clone());
+        assert!(!store.spectrum_color_by_frequency());
+        assert!(!store.spectrum_shade_by_level());
+        assert!(store.spectrum_peak_caps() && !store.spectrum_edge_colors());
+        store.set_spectrum_edge_colors(true).unwrap();
+        store.set_spectrum_peak_caps(false).unwrap();
+        store.set_spectrum_color_by_frequency(true).unwrap();
+        store.set_spectrum_shade_by_level(true).unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert!(store.spectrum_color_by_frequency() && store.spectrum_shade_by_level());
+        assert!(!store.spectrum_peak_caps() && store.spectrum_edge_colors());
+        cleanup(&path);
+    }
+
+    #[test]
     fn a_value_that_does_not_read_costs_only_its_own_key() {
         let path = tmp_settings_path();
         fs::write(
@@ -2647,6 +2745,10 @@ mod tests {
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,
+            spectrum_color_by_frequency: true,
+            spectrum_shade_by_level: true,
+            spectrum_peak_caps: false,
+            spectrum_edge_colors: true,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,

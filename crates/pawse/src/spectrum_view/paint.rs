@@ -5,6 +5,9 @@ use gpui::{
 };
 use spectrum::{Analyzer, ZONES, position, zone_of};
 
+use super::edge::Edge;
+use super::ramp::{self, Ramp};
+use super::{bars, rings};
 use crate::cover_mode_view::COVER_RADIUS;
 use crate::cover_skin::color::{oklch, to_hsla, to_oklch};
 use crate::settings_store::SpectrumStyle;
@@ -17,6 +20,7 @@ const COVER_INK_LIGHT_MIN_L: f32 = 0.72;
 const FLATNESS: f32 = 0.1;
 const MAX_STEPS: usize = 16;
 const MITER_LIMIT: f32 = 2.;
+pub(super) const OVERLAP: f32 = 1.;
 const COVER_RANGE: (f32, f32) = (-20., -76.);
 const SILHOUETTE_RANGE: (f32, f32) = (-22., -74.);
 const SILHOUETTE_POINTS: f32 = 400.;
@@ -26,6 +30,8 @@ const ANALYZER_PLOT: (f32, f32) = (34., 38.);
 const LABEL_PAD: f32 = 4.;
 const ANALYZER_GUTTER: f32 = 32.;
 const ANALYZER_RANGE: (f32, f32) = (-12., -96.);
+const BARS_RANGE: (f32, f32) = (-20., -76.);
+const DOT: f32 = 3.;
 const NOTES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
@@ -44,12 +50,49 @@ const TICKS: [(f32, &str); 8] = [
 pub struct Palette {
     pub accent: Hsla,
     pub fg: Hsla,
+    pub bg: Hsla,
     pub muted: Hsla,
+    pub ramp: Ramp,
+}
+
+/// What picks the colours of the bars and rings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coloring {
+    Level,
+    Frequency,
+    /// The colour and its exposure by level, both by the height along the bar.
+    ShadedLevel,
+    /// The colour by frequency, its exposure by level.
+    ShadedFrequency,
+}
+
+impl Coloring {
+    pub fn new(by_frequency: bool, shaded: bool) -> Self {
+        match (by_frequency, shaded) {
+            (false, false) => Self::Level,
+            (false, true) => Self::ShadedLevel,
+            (true, false) => Self::Frequency,
+            (true, true) => Self::ShadedFrequency,
+        }
+    }
+
+    pub(super) fn by_frequency(self) -> bool {
+        matches!(self, Self::Frequency | Self::ShadedFrequency)
+    }
+
+    pub(super) fn is_shaded(self) -> bool {
+        matches!(self, Self::ShadedLevel | Self::ShadedFrequency)
+    }
 }
 
 pub struct Frame<'a> {
     pub analyzer: &'a Analyzer,
     pub style: SpectrumStyle,
+    pub coloring: Coloring,
+    /// Whether bars and rings show the held peaks.
+    pub caps: bool,
+    /// The cover's edge, while the bars take their colours from it.
+    pub edge: Option<&'a Edge>,
     pub palette: Palette,
     pub cover_luma: f32,
     pub hovered: bool,
@@ -59,6 +102,30 @@ pub struct Frame<'a> {
     pub ui_font: &'a Font,
     pub name_font: &'a Font,
     pub mono_font: &'a Font,
+}
+
+/// The spectrum's box as it was last laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub width: f32,
+    pub height: f32,
+    /// Around the cover: from the box's edge to the cover's. Otherwise 0.
+    pub reach: f32,
+    /// Device pixels per pixel.
+    pub scale: f32,
+}
+
+impl Frame<'_> {
+    /// The colour of column `i` of `count` at the height `level`.
+    pub(super) fn ramp_color(&self, i: usize, count: usize, level: f32) -> Hsla {
+        let along = i as f32 / count.saturating_sub(1).max(1) as f32;
+        match self.coloring {
+            Coloring::Level => self.palette.ramp.at(level),
+            Coloring::Frequency => self.palette.ramp.at(along),
+            Coloring::ShadedLevel => self.palette.ramp.shaded(level, level),
+            Coloring::ShadedFrequency => self.palette.ramp.shaded(along, level),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -124,33 +191,82 @@ impl Plot {
 }
 
 #[derive(Clone, Copy)]
-enum Align {
+pub(super) enum Align {
     Left,
     Center,
     Right,
 }
 
-pub fn plot_width(style: SpectrumStyle, width: f32) -> f32 {
+fn plot_width(style: SpectrumStyle, width: f32) -> f32 {
     match style {
         SpectrumStyle::Cover => width - COVER_STROKE,
         SpectrumStyle::Analyzer => width - ANALYZER_GUTTER,
-        SpectrumStyle::Silhouette | SpectrumStyle::Zones => width,
+        _ => width,
     }
 }
 
-pub fn shows_detail(style: SpectrumStyle) -> bool {
-    matches!(style, SpectrumStyle::Zones | SpectrumStyle::Analyzer)
+/// How many analyzer points the style draws in `area`; `None` before it is laid out. Bars and
+/// rays take one each, a curve one every few pixels.
+pub fn point_count(style: SpectrumStyle, area: Area) -> Option<usize> {
+    let width = plot_width(style, area.width);
+    if width <= 1. {
+        return None;
+    }
+    Some(match style {
+        SpectrumStyle::Bars | SpectrumStyle::Led | SpectrumStyle::Mirror => {
+            bars::Grid::new(style, area.width, area.scale).count
+        }
+        SpectrumStyle::Rays | SpectrumStyle::Circle => rings::point_count(style, area),
+        _ => (width / point_step(style, width)) as usize + 1,
+    })
+}
+
+/// Whether each point is a column of its own, with nothing drawn between it and the next.
+pub fn is_discrete(style: SpectrumStyle) -> bool {
+    matches!(
+        style,
+        SpectrumStyle::Bars
+            | SpectrumStyle::Led
+            | SpectrumStyle::Mirror
+            | SpectrumStyle::Rays
+            | SpectrumStyle::Circle
+    )
+}
+
+pub fn has_readout(style: SpectrumStyle) -> bool {
+    !matches!(style, SpectrumStyle::Cover | SpectrumStyle::Silhouette)
+}
+
+/// Whether the style draws the held peaks, which fall for seconds after the levels are gone.
+pub fn draws_peaks(style: SpectrumStyle, caps: bool) -> bool {
+    match style {
+        SpectrumStyle::Zones | SpectrumStyle::Analyzer => true,
+        SpectrumStyle::Bars | SpectrumStyle::Led | SpectrumStyle::Rays | SpectrumStyle::Circle => {
+            caps
+        }
+        SpectrumStyle::Cover | SpectrumStyle::Silhouette | SpectrumStyle::Mirror => false,
+    }
 }
 
 pub fn hover_index(
     style: SpectrumStyle,
-    width: f32,
-    height: f32,
-    x: f32,
+    area: Area,
+    at: Point<f32>,
     count: usize,
 ) -> Option<usize> {
-    let plot = plot(style, width, height);
-    let t = (x - plot.left) / plot.width;
+    match style {
+        SpectrumStyle::Bars | SpectrumStyle::Led | SpectrumStyle::Mirror => {
+            return bars::Grid::new(style, area.width, area.scale)
+                .index_at(at.x)
+                .filter(|&index| index < count);
+        }
+        SpectrumStyle::Rays | SpectrumStyle::Circle => {
+            return rings::index_at(style, area, at, count);
+        }
+        _ => {}
+    }
+    let plot = plot(style, area.width, area.height);
+    let t = (at.x - plot.left) / plot.width;
     if count == 0 || !(0. ..=1.).contains(&t) {
         return None;
     }
@@ -173,11 +289,11 @@ pub fn readout_text(style: SpectrumStyle, hz: f32, db: f32) -> SharedString {
     .into()
 }
 
-pub fn point_step(style: SpectrumStyle, plot_width: f32) -> f32 {
+fn point_step(style: SpectrumStyle, plot_width: f32) -> f32 {
     match style {
         SpectrumStyle::Cover => 3.,
         SpectrumStyle::Silhouette => (plot_width / SILHOUETTE_POINTS).max(3.),
-        SpectrumStyle::Zones | SpectrumStyle::Analyzer => 2.,
+        _ => 2.,
     }
 }
 
@@ -187,6 +303,11 @@ fn range(style: SpectrumStyle) -> (f32, f32) {
         SpectrumStyle::Silhouette => SILHOUETTE_RANGE,
         SpectrumStyle::Zones => ZONES_RANGE,
         SpectrumStyle::Analyzer => ANALYZER_RANGE,
+        SpectrumStyle::Bars
+        | SpectrumStyle::Led
+        | SpectrumStyle::Mirror
+        | SpectrumStyle::Rays
+        | SpectrumStyle::Circle => BARS_RANGE,
     }
 }
 
@@ -207,6 +328,7 @@ fn plot(style: SpectrumStyle, width: f32, height: f32) -> Plot {
             width - ANALYZER_GUTTER,
             height - ANALYZER_PLOT.0 - ANALYZER_PLOT.1,
         ),
+        _ => (0., 0., width, height),
     };
     let (top_db, bottom_db) = range(style);
     Plot {
@@ -224,10 +346,33 @@ fn plot(style: SpectrumStyle, width: f32, height: f32) -> Plot {
     }
 }
 
-pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+/// How far up its style's scale a level stands, 0 to 1.
+pub(super) fn at_level(style: SpectrumStyle, db: f32) -> f32 {
+    let (top, bottom) = range(style);
+    ((db - bottom) / (top - bottom)).clamp(0., 1.)
+}
+
+/// Value `i` of `count`, also in the one frame after a resize in which the analyzer still has
+/// the points of the old layout.
+pub(super) fn sampled(values: &[f32], i: usize, count: usize) -> f32 {
+    let i = if values.len() == count {
+        i
+    } else {
+        let last = values.len().saturating_sub(1);
+        (i as f32 / count.saturating_sub(1).max(1) as f32 * last as f32).round() as usize
+    };
+    values.get(i).copied().unwrap_or(spectrum::SILENCE_DB)
+}
+
+/// The nearest device pixel edge. The nudge keeps a row of equally spaced edges that fall
+/// half way between two pixels on the same side.
+pub(super) fn device_pixel(at: Pixels, scale: f32) -> Pixels {
+    px((f32::from(at) * scale + 1e-3).round() / scale)
+}
+
+pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, area: Area, window: &mut Window, cx: &mut App) {
     let origin = bounds.origin;
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
+    let (width, height) = (area.width, area.height);
     if width < 2. || height < 2. || frame.analyzer.frequencies().len() < 2 {
         return;
     }
@@ -237,7 +382,35 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         SpectrumStyle::Silhouette => silhouette(frame, origin, plot, window, cx),
         SpectrumStyle::Zones => zones(frame, origin, plot, window, cx),
         SpectrumStyle::Analyzer => analyzer(frame, origin, plot, height, window, cx),
+        SpectrumStyle::Bars | SpectrumStyle::Led | SpectrumStyle::Mirror => {
+            bars::draw(frame, bounds, area, window, cx)
+        }
+        SpectrumStyle::Rays | SpectrumStyle::Circle => rings::draw(frame, bounds, area, window, cx),
     }
+}
+
+/// The parts a bar at `level` is painted in, from its foot up: a gradient has only two stops.
+/// Shares of the whole scale, and whether it is the last one. A part that is not is drawn
+/// `OVERLAP` longer, under the next, so no seam shows between them.
+pub(super) fn parts(level: f32) -> impl Iterator<Item = (f32, f32, bool)> {
+    let count = ramp::COLORS - 1;
+    (0..count)
+        .map(move |i| (i as f32 / count as f32, (i + 1) as f32 / count as f32))
+        .take_while(move |&(from, _)| level > from)
+        .map(move |(from, to)| (from, to.min(level), level <= to))
+}
+
+/// A hairline on the last pixel row above `bottom`.
+pub(super) fn baseline(
+    frame: &Frame,
+    origin: Point<Pixels>,
+    x: f32,
+    width: f32,
+    bottom: f32,
+    window: &mut Window,
+) {
+    let color = frame.palette.fg.opacity(0.14);
+    rect(origin, x, bottom - 1., width, 1., color, window);
 }
 
 fn cover(
@@ -310,15 +483,7 @@ fn silhouette(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
         Some((1.6, 1.)),
         window,
     );
-    rect(
-        origin,
-        plot.left,
-        plot.bottom() - 1.,
-        plot.width,
-        1.,
-        palette.fg.opacity(0.14),
-        window,
-    );
+    baseline(frame, origin, plot.left, plot.width, plot.bottom(), window);
     if frame.hovered {
         dividers(
             origin,
@@ -679,21 +844,31 @@ fn trace(plot: Plot, freqs: &[f32], values: &[f32]) -> Vec<Point<f32>> {
     for i in 1..count {
         let next = at(i);
         let end = point((prev.x + next.x) / 2., (prev.y + next.y) / 2.);
-        let bend = (start.x - 2. * prev.x + end.x).hypot(start.y - 2. * prev.y + end.y);
-        let steps = ((bend / (4. * FLATNESS)).sqrt().ceil() as usize).clamp(1, MAX_STEPS);
-        for k in 1..=steps {
-            let t = k as f32 / steps as f32;
-            let u = 1. - t;
-            line.push(point(
-                u * u * start.x + 2. * u * t * prev.x + t * t * end.x,
-                u * u * start.y + 2. * u * t * prev.y + t * t * end.y,
-            ));
-        }
+        bend(&mut line, start, prev, end);
         start = end;
         prev = next;
     }
     line.push(prev);
     line
+}
+
+/// Adds the quadratic from `start` through `control` to `end`, flattened, without `start`.
+pub(super) fn bend(
+    line: &mut Vec<Point<f32>>,
+    start: Point<f32>,
+    control: Point<f32>,
+    end: Point<f32>,
+) {
+    let bend = (start.x - 2. * control.x + end.x).hypot(start.y - 2. * control.y + end.y);
+    let steps = ((bend / (4. * FLATNESS)).sqrt().ceil() as usize).clamp(1, MAX_STEPS);
+    for k in 1..=steps {
+        let t = k as f32 / steps as f32;
+        let u = 1. - t;
+        line.push(point(
+            u * u * start.x + 2. * u * t * control.x + t * t * end.x,
+            u * u * start.y + 2. * u * t * control.y + t * t * end.y,
+        ));
+    }
 }
 
 fn fill_path(origin: Point<Pixels>, plot: Plot, line: &[Point<f32>]) -> Option<Path> {
@@ -764,7 +939,15 @@ fn stroke_path(origin: Point<Pixels>, plot: Plot, line: &[Point<f32>], width: f3
     any.then(|| builder.build().ok()).flatten()
 }
 
-fn rect(origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32, color: Hsla, window: &mut Window) {
+pub(super) fn rect(
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
     window.paint_quad(fill(
         Bounds::new(
             point(origin.x + px(x), origin.y + px(y)),
@@ -882,7 +1065,7 @@ fn readout(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<f32> {
-    let (i, text) = frame.readout?;
+    let (i, _) = frame.readout?;
     let freqs = frame.analyzer.frequencies();
     let levels = frame.analyzer.levels();
     if i >= freqs.len() || i >= levels.len() {
@@ -898,27 +1081,44 @@ fn readout(
         frame.palette.fg.opacity(0.28),
         window,
     );
-    let dot = 3.;
-    let dy = plot.y(db);
+    dot(
+        origin,
+        point(px_x, plot.y(db)),
+        frame.palette.accent,
+        window,
+    );
+    let width = readout_line(frame, origin, right, y, Align::Right, window, cx)?;
+    Some(right - width)
+}
+
+pub(super) fn dot(origin: Point<Pixels>, at: Point<f32>, color: Hsla, window: &mut Window) {
     window.paint_quad(
         fill(
             Bounds::new(
-                point(origin.x + px(px_x - dot), origin.y + px(dy - dot)),
-                size(px(dot * 2.), px(dot * 2.)),
+                point(origin.x + px(at.x - DOT), origin.y + px(at.y - DOT)),
+                size(px(DOT * 2.), px(DOT * 2.)),
             ),
-            frame.palette.accent,
+            color,
         )
-        .corner_radii(px(dot)),
+        .corner_radii(px(DOT)),
     );
-    let line = shape(
-        window,
-        text.clone(),
-        frame.mono_font,
-        10.5,
-        frame.palette.fg,
-    );
-    put(&line, origin, right, y, Align::Right, 10.5, window, cx);
-    Some(right - f32::from(line.width()))
+}
+
+/// The readout's text alone; returns its width.
+pub(super) fn readout_line(
+    frame: &Frame,
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    align: Align,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let (_, text) = frame.readout?;
+    let color = frame.palette.fg;
+    let line = shape(window, text.clone(), frame.mono_font, 10.5, color);
+    put(&line, origin, x, y, align, 10.5, window, cx);
+    Some(f32::from(line.width()))
 }
 
 fn shape(

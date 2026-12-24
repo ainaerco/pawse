@@ -1,4 +1,8 @@
+mod bars;
+mod edge;
 mod paint;
+mod ramp;
+mod rings;
 pub mod settings;
 
 use std::sync::Arc;
@@ -6,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use audio_output::SignalTap;
 use gpui::{
-    AppContext, Bounds, Context, DispatchPhase, Font, InteractiveElement, IntoElement,
-    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    AppContext, Bounds, Context, DispatchPhase, Font, Hsla, InteractiveElement, IntoElement,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    point,
 };
 use gpui_component::ActiveTheme;
 use spectrum::{Analyzer, Settings, ZONES};
@@ -17,7 +22,9 @@ use crate::frame_grid;
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, SpectrumFrameRate, SpectrumStyle};
 use crate::theme_colors::Colors;
-use paint::{Frame, Palette};
+use edge::Edge;
+use paint::{Area, Coloring, Frame, Palette};
+use ramp::Ramp;
 
 pub const WIDE_MAX_WIDTH: f32 = 1_200.;
 pub const COVER_FRACTION: f32 = 0.3;
@@ -43,12 +50,24 @@ impl Block {
             .min(stack - keep - self.gap);
         (height >= self.min).then_some(height)
     }
+
+    /// How far the box reaches past the cover on every side, gap included, in a room this big.
+    pub fn reach(&self, room_w: f32, room_h: f32, keep: f32) -> Option<f32> {
+        let room = room_w.min(room_h);
+        let length = (room * self.share)
+            .clamp(self.min, self.max)
+            .min((room - keep) / 2. - self.gap);
+        (length >= self.min).then_some(self.gap + length)
+    }
 }
 
 pub enum Placement {
     Overlay,
     Below(Block),
     Strip(Block),
+    Around(Block),
+    /// The whole cover.
+    OnCover,
 }
 
 pub fn placement(style: SpectrumStyle) -> Placement {
@@ -72,7 +91,27 @@ pub fn placement(style: SpectrumStyle) -> Placement {
             share: 0.38,
             max: 420.,
         }),
+        SpectrumStyle::Bars | SpectrumStyle::Led | SpectrumStyle::Mirror => {
+            Placement::Below(Block {
+                gap: 14.,
+                min: 96.,
+                share: 0.2,
+                max: 240.,
+            })
+        }
+        SpectrumStyle::Circle => Placement::OnCover,
+        SpectrumStyle::Rays => Placement::Around(Block {
+            gap: 0.,
+            min: 24.,
+            share: 0.09,
+            max: 90.,
+        }),
     }
+}
+
+/// Whether the style can colour its bars by the cover's edge: those that point at it.
+pub fn takes_edge_colors(style: SpectrumStyle) -> bool {
+    matches!(style, SpectrumStyle::Rays | SpectrumStyle::Circle)
 }
 
 fn release_seconds(style: SpectrumStyle) -> f32 {
@@ -81,6 +120,23 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
         SpectrumStyle::Silhouette => 0.3,
         SpectrumStyle::Zones => 0.22,
         SpectrumStyle::Analyzer => 0.16,
+        SpectrumStyle::Bars => 0.2,
+        SpectrumStyle::Led => 0.16,
+        SpectrumStyle::Mirror | SpectrumStyle::Rays | SpectrumStyle::Circle => 0.26,
+    }
+}
+
+/// Bars that stand further apart than the smoothing is wide would miss what sounds between
+/// them, so each then averages the whole slice it stands for.
+fn band_settings(style: SpectrumStyle, settings: Settings, count: usize) -> Settings {
+    if !paint::is_discrete(style) {
+        return settings;
+    }
+    let octaves = (spectrum::MAX_HZ / spectrum::MIN_HZ).log2();
+    let spacing = octaves / count.saturating_sub(1).max(1) as f32;
+    Settings {
+        smoothing_octaves: settings.smoothing_octaves.max(spacing),
+        ..settings
     }
 }
 
@@ -88,6 +144,12 @@ pub struct SpectrumView {
     analyzer: Analyzer,
     style: SpectrumStyle,
     settings: Settings,
+    coloring: Coloring,
+    caps: bool,
+    edge_colors: bool,
+    /// What the cover view shows as the cover.
+    cover: Option<Arc<RenderImage>>,
+    edge: Option<Box<Edge>>,
     period: Duration,
     window_active: bool,
     rate: u32,
@@ -96,7 +158,9 @@ pub struct SpectrumView {
     wanted: bool,
     cover_luma: f32,
     bounds: Bounds<Pixels>,
-    hover: Option<f32>,
+    reach: f32,
+    scale: f32,
+    hover: Option<Point<f32>>,
     readout: Option<(usize, SharedString)>,
     readout_at: Instant,
     zone_text: [SharedString; ZONES.len()],
@@ -117,6 +181,11 @@ impl SpectrumView {
             analyzer: Analyzer::new(),
             style: SpectrumStyle::default(),
             settings: Settings::default(),
+            coloring: Coloring::Level,
+            caps: true,
+            edge_colors: false,
+            cover: None,
+            edge: None,
             period: frame_grid::FAST,
             window_active: true,
             rate: 0,
@@ -125,6 +194,8 @@ impl SpectrumView {
             wanted: false,
             cover_luma: 1.,
             bounds: Bounds::default(),
+            reach: 0.,
+            scale: 1.,
             hover: None,
             readout: None,
             readout_at: Instant::now(),
@@ -144,6 +215,36 @@ impl SpectrumView {
 
     pub fn set_cover_luma(&mut self, luma: f32) {
         self.cover_luma = luma;
+    }
+
+    pub fn set_cover(&mut self, cover: Option<Arc<RenderImage>>) {
+        self.cover = cover.filter(|_| self.edge_colors);
+    }
+
+    /// Reads the cover's edge once per cover and background.
+    fn refresh_edge(&mut self, background: Hsla) {
+        let Some(cover) = &self.cover else {
+            self.edge = None;
+            return;
+        };
+        let same = |edge: &Edge| edge.is_of(cover, background);
+        if !self.edge.as_deref().is_some_and(same) {
+            self.edge = Edge::of(cover, background).map(Box::new);
+        }
+    }
+
+    /// How far the box reaches past the cover it stands around; 0 for the other placements.
+    pub fn set_reach(&mut self, reach: f32) {
+        self.reach = reach;
+    }
+
+    fn area(&self) -> Area {
+        Area {
+            width: f32::from(self.bounds.size.width),
+            height: f32::from(self.bounds.size.height),
+            reach: self.reach,
+            scale: self.scale,
+        }
     }
 
     fn clear_hover(&mut self, cx: &mut Context<Self>) {
@@ -178,6 +279,7 @@ impl SpectrumView {
             self.analyzer.reset();
             self.hover = None;
             self.readout = None;
+            self.cover = None;
         }
     }
 
@@ -185,16 +287,8 @@ impl SpectrumView {
         let count = self.analyzer.frequencies().len();
         let index = self
             .hover
-            .filter(|_| paint::shows_detail(self.style))
-            .and_then(|x| {
-                paint::hover_index(
-                    self.style,
-                    f32::from(self.bounds.size.width),
-                    f32::from(self.bounds.size.height),
-                    x,
-                    count,
-                )
-            });
+            .filter(|_| paint::has_readout(self.style))
+            .and_then(|at| paint::hover_index(self.style, self.area(), at, count));
         let Some(index) = index else {
             self.readout = None;
             return;
@@ -222,6 +316,18 @@ impl SpectrumView {
             SpectrumFrameRate::Smooth => frame_grid::FAST,
             SpectrumFrameRate::Efficient => frame_grid::SLOW,
         };
+        let edge_colors = takes_edge_colors(style) && store.spectrum_edge_colors();
+        let coloring = Coloring::new(
+            store.spectrum_color_by_frequency() || edge_colors,
+            store.spectrum_shade_by_level(),
+        );
+        let caps = store.spectrum_peak_caps();
+        if coloring != self.coloring || caps != self.caps || edge_colors != self.edge_colors {
+            self.edge_colors = edge_colors;
+            self.coloring = coloring;
+            self.caps = caps;
+            cx.notify();
+        }
         if style == self.style && settings == self.settings && !self.legend.is_empty() {
             return;
         }
@@ -290,10 +396,11 @@ impl SpectrumView {
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
         self.sync_tap(cx);
-        let width = paint::plot_width(self.style, f32::from(self.bounds.size.width));
-        if width > 1. {
-            let count = (width / paint::point_step(self.style, width)) as usize + 1;
-            self.analyzer.set_points(count.clamp(2, MAX_POINTS));
+        if let Some(count) = paint::point_count(self.style, self.area()) {
+            let count = count.clamp(2, MAX_POINTS);
+            self.analyzer.set_points(count);
+            self.analyzer
+                .set_settings(band_settings(self.style, self.settings, count));
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
@@ -306,7 +413,11 @@ impl SpectrumView {
             )
         });
         let rate = heard.map(|heard| heard.rate);
-        if rate.is_none() && self.analyzer.is_settled(paint::shows_detail(self.style)) {
+        if rate.is_none()
+            && self
+                .analyzer
+                .is_settled(paint::draws_peaks(self.style, self.caps))
+        {
             self.idle = true;
             return IDLE_POLL;
         }
@@ -369,11 +480,20 @@ impl Render for SpectrumView {
         {
             self.readout = None;
         }
+        // The circle lies on its dark record, whatever the theme is.
+        let (fg, bg) = if self.style == SpectrumStyle::Circle {
+            (gpui::white(), gpui::black())
+        } else {
+            (Colors::foreground(cx), Colors::background(cx))
+        };
         let palette = Palette {
             accent: Colors::primary(cx),
-            fg: Colors::foreground(cx),
+            fg,
+            bg,
             muted: Colors::muted_foreground(cx),
+            ramp: Ramp::current(bg, cx),
         };
+        self.refresh_edge(bg);
         let ui_font = window.text_style().font();
         let mono_font = Font {
             family: cx.theme().mono_font_family.clone(),
@@ -392,15 +512,18 @@ impl Render for SpectrumView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.hover = Some(f32::from(event.position.x - this.bounds.origin.x));
+                let at = event.position - this.bounds.origin;
+                this.hover = Some(point(f32::from(at.x), f32::from(at.y)));
                 this.refresh_readout(Instant::now());
                 cx.notify();
             }))
             .child(
                 canvas(
-                    move |bounds, _, cx| {
+                    move |bounds, window, cx| {
+                        let scale = window.scale_factor();
                         measure.update(cx, |this, _| {
                             this.bounds = bounds;
+                            this.scale = scale;
                             this.painted_at = Instant::now();
                         });
                     },
@@ -414,6 +537,9 @@ impl Render for SpectrumView {
                             let frame = Frame {
                                 analyzer: &this.analyzer,
                                 style: this.style,
+                                coloring: this.coloring,
+                                caps: this.caps,
+                                edge: this.edge.as_deref(),
                                 palette,
                                 cover_luma: this.cover_luma,
                                 hovered: this.hover.is_some(),
@@ -424,11 +550,95 @@ impl Render for SpectrumView {
                                 name_font: &name_font,
                                 mono_font: &mono_font,
                             };
-                            paint::draw(&frame, bounds, window, cx);
+                            paint::draw(&frame, bounds, this.area(), window, cx);
                         });
                     },
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[test]
+    fn a_ring_keeps_the_cover_and_is_left_out_without_room() {
+        let Placement::Around(block) = placement(SpectrumStyle::Rays) else {
+            panic!("rays stand around the cover");
+        };
+        for room in [200., 300., 600., 1_000., 3_000.] {
+            let reach = block.reach(room, room * 2., 120.).unwrap();
+            assert!(reach >= block.gap + block.min && reach <= block.gap + block.max);
+            assert!(room - reach * 2. >= 120. - 1e-3, "{room}: {reach}");
+            assert_eq!(block.reach(room * 2., room, 120.), Some(reach));
+        }
+        assert_eq!(block.reach(160., 900., 120.), None);
+    }
+
+    #[test]
+    fn sparse_bars_cover_what_lies_between_them() {
+        let settings = Settings {
+            smoothing_octaves: 1. / 12.,
+            ..Settings::default()
+        };
+        let octaves = |style, count| band_settings(style, settings, count).smoothing_octaves;
+        assert!(octaves(SpectrumStyle::Bars, 21) > 0.45);
+        assert_eq!(octaves(SpectrumStyle::Bars, 200), 1. / 12.);
+        assert_eq!(octaves(SpectrumStyle::Zones, 21), 1. / 12.);
+    }
+
+    /// Levels are averages per bin, so pink noise with 3 dB per octave stays level however
+    /// wide a bar's band is.
+    #[rstest]
+    fn pink_noise_is_level_across_the_bars(#[values(24, 100)] count: usize) {
+        const RATE: u32 = 48_000;
+        let mut seed = 1_u32;
+        let mut rows = [0_f32; 16];
+        let mut noise = |i: usize| {
+            let mut white = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as f32 / u32::MAX as f32 - 0.5
+            };
+            let row = (i.trailing_zeros() as usize).min(rows.len() - 1);
+            rows[row] = white();
+            (rows.iter().sum::<f32>() + white()) / 16.
+        };
+        let settings = Settings {
+            smoothing_octaves: 1. / 6.,
+            tilt_db_per_octave: 3.,
+            release_seconds: 0.2,
+        };
+        let mut analyzer = Analyzer::new();
+        analyzer.set_points(count);
+        analyzer.set_settings(band_settings(SpectrumStyle::Bars, settings, count));
+        let mut mean = vec![0_f32; count];
+        let (mut at, runs) = (0, 60);
+        for _ in 0..runs {
+            for sample in analyzer.signal_tail_mut(RATE) {
+                at += 1;
+                *sample = noise(at);
+            }
+            analyzer.update(Some(RATE), spectrum::window_len(RATE) / 2, 0.25);
+            for (sum, &level) in mean.iter_mut().zip(analyzer.levels()) {
+                *sum += level / runs as f32;
+            }
+        }
+        let side = |from: f32, to: f32| {
+            let bars: Vec<f32> = analyzer
+                .frequencies()
+                .iter()
+                .zip(&mean)
+                .filter(|&(&hz, _)| hz >= from && hz < to)
+                .map(|(_, &level)| level)
+                .collect();
+            bars.iter().sum::<f32>() / bars.len() as f32
+        };
+        let (low, high) = (side(100., 800.), side(1_500., 10_000.));
+        assert!((low - high).abs() < 2., "{low} vs {high}");
     }
 }

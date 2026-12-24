@@ -781,15 +781,22 @@ Integrations:
   it scales with the window and grows while the control bar slides away, like the cover
   does. It never takes the cover below `COVER_MIN_SIDE`; when even its minimum does not
   fit, the block is left out and the spectrum is not run.
-  Every block (zones, analyzer) takes the width up to `WIDE_MAX_WIDTH`, never
+  The rays stand around the cover: its box is the cover's plus `reach` on every
+  side (`Block::reach`, a share of the view's shorter side) and takes the cover's place in
+  the stack, so the caption starts below the ring and the cover gives up the room. The depth
+  is worked out with the control bar fully shown (`under_max`), so the bar's slide only
+  resizes the cover; a ring that would take the cover below `COVER_MIN_SIDE` is left out.
+  The ring is painted under the cover and its shadow. The circle lies on the cover and takes
+  no room.
+  Every block (zones, analyzer, bars, LED, mirrored) takes the width up to `WIDE_MAX_WIDTH`, never
   narrower than the cover. The progress bar is `COVER_PROGRESS_W_FRAC` of what stands
   above it, the block or else the cover. The control bar always spans the view less
   `COVER_MARGIN` on each side (`max_w`), with or without the spectrum: transport centred,
   volume, lyrics and queue in the right corner.
-  `stack_layout` places all of it from one `SpectrumSlot`: only a block changes the
-  stack. With one the vertical margins are `SPECTRUM_MARGIN_V` and the group is not
-  dropped, so the cover keeps the height the block takes; with the overlay, the strip, or
-  a block that does not fit, cover, margins and widths are exactly those without the
+  `stack_layout` places all of it from one `SpectrumSlot`: only a block or a ring
+  changes the stack. With one the vertical margins are `SPECTRUM_MARGIN_V` and the group is
+  not dropped, so the cover keeps the height it takes; with the overlay, the strip, or
+  a block or ring that does not fit, cover, margins and widths are exactly those without the
   spectrum, in the view less the strip.
 - The spectrum toggle (`cover_spectrum_button` in `main_view.rs`) sits under the Full
   screen button and fades with it; it writes `spectrum_visible`, is dimmed with its own

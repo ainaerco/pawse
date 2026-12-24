@@ -1,8 +1,10 @@
-use gpui::{App, ParentElement, SharedString, Styled};
+use gpui::{Anchor, App, IntoElement, ParentElement, SharedString, Styled};
 use gpui_component::{
-    Selectable, Sizable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonGroup},
     h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
+    switch::Switch,
 };
 use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 use ui_resources::i18n::spectrum_strings;
@@ -12,11 +14,20 @@ use crate::settings_store::{
     notify_save_error,
 };
 
-const STYLES: [SpectrumStyle; 4] = [
-    SpectrumStyle::Cover,
-    SpectrumStyle::Silhouette,
-    SpectrumStyle::Zones,
-    SpectrumStyle::Analyzer,
+/// The menu's groups: curves, bars, rings.
+const STYLES: [&[SpectrumStyle]; 3] = [
+    &[
+        SpectrumStyle::Cover,
+        SpectrumStyle::Silhouette,
+        SpectrumStyle::Zones,
+        SpectrumStyle::Analyzer,
+    ],
+    &[
+        SpectrumStyle::Bars,
+        SpectrumStyle::Led,
+        SpectrumStyle::Mirror,
+    ],
+    &[SpectrumStyle::Rays, SpectrumStyle::Circle],
 ];
 const TILTS: [SpectrumTilt; 3] = [
     SpectrumTilt::Off,
@@ -42,6 +53,11 @@ fn style_label(style: SpectrumStyle) -> SharedString {
         SpectrumStyle::Silhouette => s.style_silhouette.clone(),
         SpectrumStyle::Zones => s.style_zones.clone(),
         SpectrumStyle::Analyzer => s.style_analyzer.clone(),
+        SpectrumStyle::Bars => s.style_bars.clone(),
+        SpectrumStyle::Led => s.style_led.clone(),
+        SpectrumStyle::Mirror => s.style_mirror.clone(),
+        SpectrumStyle::Rays => s.style_rays.clone(),
+        SpectrumStyle::Circle => s.style_circle.clone(),
     }
 }
 
@@ -95,6 +111,30 @@ fn choice<T: Copy + PartialEq + 'static>(
     })
 }
 
+fn style_dropdown(current: SpectrumStyle) -> impl IntoElement {
+    Button::new("spectrum-style")
+        .small()
+        .label(style_label(current))
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            STYLES.iter().enumerate().fold(menu, |menu, (ix, group)| {
+                let menu = if ix > 0 { menu.separator() } else { menu };
+                group.iter().fold(menu, |menu, &style| {
+                    menu.item(
+                        PopupMenuItem::new(style_label(style))
+                            .checked(style == current)
+                            .on_click(move |_, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_style(style) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                })
+            })
+        })
+}
+
 pub fn settings_group() -> SettingGroup {
     let s = spectrum_strings();
     SettingGroup::new()
@@ -105,16 +145,90 @@ pub fn settings_group() -> SettingGroup {
                 s.style.clone(),
                 SettingField::render(|_window, cx: &mut App| {
                     let current = cx.global::<SettingsStore>().spectrum_style();
-                    h_flex().items_center().justify_end().child(choice(
-                        "spectrum-style",
-                        &STYLES,
-                        current,
-                        style_label,
-                        SettingsStore::set_spectrum_style,
-                    ))
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .child(style_dropdown(current))
                 }),
             )
             .description(s.style_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.color_by_frequency.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let on = cx.global::<SettingsStore>().spectrum_color_by_frequency();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-color-by-frequency")
+                            .checked(on)
+                            .on_click(|on, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_color_by_frequency(*on) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.color_by_frequency_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.edge_colors.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let store = cx.global::<SettingsStore>();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-edge-colors")
+                            .checked(store.spectrum_edge_colors())
+                            .disabled(!super::takes_edge_colors(store.spectrum_style()))
+                            .on_click(|on, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_edge_colors(*on) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.edge_colors_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.shade_by_level.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let store = cx.global::<SettingsStore>();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-shade-by-level")
+                            .checked(store.spectrum_shade_by_level())
+                            .on_click(|on, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_shade_by_level(*on) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.shade_by_level_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.peak_caps.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let on = cx.global::<SettingsStore>().spectrum_peak_caps();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-peak-caps")
+                            .checked(on)
+                            .on_click(|on, _, cx| {
+                                let store = cx.global_mut::<SettingsStore>();
+                                if let Err(e) = store.set_spectrum_peak_caps(*on) {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.peak_caps_desc.clone()),
         )
         .item(
             SettingItem::new(

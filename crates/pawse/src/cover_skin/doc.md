@@ -5,7 +5,8 @@ lightness scale come from the cover's median lightness, the accent hue from its 
 colour, and the structure — how far every token sits from the background — from the theme
 the user picked. Off by default (`dynamic_theme`). One `CoverSkin` entity, held by the
 open window's view (`MainView` or `MiniPlayer`) through `cover_skin::shared`, so a swap
-between them keeps it; `shared` and `cover_skin::reapply` are the only calls from outside.
+between them keeps it; `shared`, `cover_skin::reapply` and the read-only
+`cover_skin::main_colors` are the only calls from outside.
 
 Not here: `ThemeChoice`, `apply_theme` and the setting (`settings_store.rs`); the theme
 picker (`pickers.rs`); the small-cover cache (`cover_art_cache.rs`); the blurred backdrop
@@ -19,7 +20,7 @@ picker (`pickers.rs`); the small-cover cache (`cover_art_cache.rs`); the blurred
   crossfade.
 - `color.rs` — OKLCh ↔ `Hsla`, gamut mapping; also used by the spectrum's cover-style ink
   (`spectrum_view/doc.md`).
-- `palette.rs` — `CoverPalette`: median lightness, accent hue, confidence.
+- `palette.rs` — `CoverPalette`: median lightness, accent hue, confidence, main colours.
 - `scheme.rs` — `anchors`, `relit`, `tinted`, `mix`, `matches`.
 
 ## Generation
@@ -48,6 +49,10 @@ picker (`pickers.rs`); the small-cover cache (`cover_art_cache.rs`); the blurred
   has no hue to rotate and takes the cover's; that ramps in over `FLAT_CHROMA` rather than
   switching, or two nearly identical greys either side of the threshold would land on hues far
   apart.
+
+- `main_colors` (up to five clearly different cover colours, picked greedily by size,
+  chroma and distance from those taken) feeds the spectrum's bars and rings
+  (`spectrum_view/doc.md`), not the theme. Empty for a grey cover and while the skin is off.
 
 ## Transition
 

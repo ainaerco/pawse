@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use gpui::Image;
 
 use super::color::{Oklch, oklch_u8};
@@ -10,6 +12,11 @@ const HUE_SLOTS: usize = 360;
 const HUE_WINDOW: i32 = 15;
 const CUTOFF_PROPORTION: f32 = 0.01;
 const FULL_TINT_CHROMA: f32 = 0.06;
+const MAIN_COLORS: usize = 5;
+const MAIN_CELL: f32 = 0.05;
+const MAIN_PROPORTION: f32 = 0.005;
+const MAIN_DISTANCE: f32 = 0.09;
+const GREY_WEIGHT: f32 = 0.02;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoverPalette {
@@ -17,6 +24,8 @@ pub struct CoverPalette {
     pub chroma_mass: f32,
     pub confidence: f32,
     pub accent: Option<Oklch>,
+    /// Up to five colours that differ clearly, the most prominent first; none on a grey cover.
+    pub main: Vec<Oklch>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -66,6 +75,7 @@ pub fn palette_from_rgb(pixels: &[u8]) -> Option<CoverPalette> {
     if lightness.is_empty() {
         return None;
     }
+    let main = main_colors(pixels);
     lightness.sort_by(f32::total_cmp);
     let counted = lightness.len() as f32;
 
@@ -94,7 +104,63 @@ pub fn palette_from_rgb(pixels: &[u8]) -> Option<CoverPalette> {
             c: window.chroma / window.count,
             h: window.sin.atan2(window.cos).to_degrees().rem_euclid(360.),
         }),
+        main,
     })
+}
+
+/// Greedy: each next colour is the one that is both large and vivid and far from those taken.
+fn main_colors(pixels: &[u8]) -> Vec<Oklch> {
+    let mut cells: BTreeMap<[i32; 3], (f32, [f32; 3])> = BTreeMap::new();
+    let mut counted = 0.;
+    for pixel in pixels.as_chunks::<3>().0 {
+        let color = oklch_u8(pixel[0], pixel[1], pixel[2]);
+        let (sin, cos) = color.h.to_radians().sin_cos();
+        let lab = [color.l, color.c * cos, color.c * sin];
+        let cell = cells
+            .entry(lab.map(|v| (v / MAIN_CELL).round() as i32))
+            .or_default();
+        cell.0 += 1.;
+        for (sum, v) in cell.1.iter_mut().zip(lab) {
+            *sum += v;
+        }
+        counted += 1.;
+    }
+    let cells: Vec<(f32, [f32; 3])> = cells
+        .into_values()
+        .filter(|(count, _)| count / counted >= MAIN_PROPORTION)
+        .map(|(count, sum)| (count, sum.map(|v| v / count)))
+        .collect();
+
+    let mut taken: Vec<[f32; 3]> = Vec::with_capacity(MAIN_COLORS);
+    while taken.len() < MAIN_COLORS {
+        let best = cells
+            .iter()
+            .filter_map(|(count, lab)| {
+                let apart = taken
+                    .iter()
+                    .map(|t| (t[0] - lab[0]).hypot(t[1] - lab[1]).hypot(t[2] - lab[2]))
+                    .fold(1., f32::min);
+                let vivid = lab[1].hypot(lab[2]) + GREY_WEIGHT;
+                (apart >= MAIN_DISTANCE).then_some((count.sqrt() * vivid * apart, *lab))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, lab)) = best else {
+            break;
+        };
+        taken.push(lab);
+    }
+    let main: Vec<Oklch> = taken
+        .into_iter()
+        .map(|[l, a, b]| Oklch {
+            l,
+            c: a.hypot(b),
+            h: b.atan2(a).to_degrees().rem_euclid(360.),
+        })
+        .collect();
+    if main.iter().all(|color| color.c < MIN_CHROMA) {
+        return Vec::new();
+    }
+    main
 }
 
 pub fn palette_from_thumbnail(thumbnail: &Image) -> Option<CoverPalette> {
@@ -157,6 +223,23 @@ mod tests {
         let palette = palette_from_rgb(&solid(128, 128, 128)).expect("palette");
         assert_eq!(palette.accent, None);
         assert_eq!(palette.confidence, 0.);
+        assert!(palette.main.is_empty());
+    }
+
+    #[test]
+    fn main_colours_are_the_clearly_different_ones() {
+        let hues = [30., 100., 170., 240., 310.];
+        let pixels = patches(&hues.map(|hue| (hue, 0.12, 700)));
+        let main = palette_from_rgb(&pixels).expect("palette").main;
+        assert_eq!(main.len(), 5, "{main:?}");
+        for hue in hues {
+            assert!(
+                main.iter().any(|c| (c.h - hue).abs() < 8.),
+                "{hue}: {main:?}"
+            );
+        }
+        let main = palette_from_rgb(&solid(90, 150, 70)).expect("palette").main;
+        assert_eq!(main.len(), 1, "{main:?}");
     }
 
     #[test]
