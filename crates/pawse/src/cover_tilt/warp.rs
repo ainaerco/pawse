@@ -13,8 +13,10 @@ const GLARE_RADIUS: f32 = 0.85;
 /// Room around the card for the near edge and the zoom, in long sides of the card.
 const MARGIN: f32 = 0.07;
 const MAX_THREADS: usize = 8;
-/// How far the back layer may slide at full tilt, in long sides of the card.
-const MAX_SLIDE: f32 = 0.16;
+/// Rotation at full deflection, radians (7°).
+const MAX_ANGLE: f32 = 0.122;
+/// How far the back layer stands behind the front one, in long sides of the card.
+const LAYER_DEPTH: f32 = 1.06;
 
 /// The cover, front layer first; one layer for a plain picture. BGRA with premultiplied
 /// alpha, all of one size.
@@ -30,25 +32,6 @@ pub struct Card {
     pub width: f32,
     pub height: f32,
     pub radius: f32,
-    /// Rotation at full deflection, radians.
-    pub angle: f32,
-    /// How far the back layer stands behind the front one, in long sides of the card.
-    pub spread: f32,
-}
-
-/// How far a layer slides at full tilt per unit of its distance behind the card.
-fn slide_per_depth(angle: f32) -> f32 {
-    angle.tan() / angle.cos()
-}
-
-/// `Card::spread` for a wanted `depth`: the same while the slide is small, eased off so the
-/// back layer never slides further than `MAX_SLIDE`.
-pub fn spread(depth: f32, angle: f32) -> f32 {
-    let slide = depth * slide_per_depth(angle);
-    if slide < 1e-4 {
-        return depth;
-    }
-    depth * MAX_SLIDE * (slide / MAX_SLIDE).tanh() / slide
 }
 
 /// `x` and `y` are where the card looks, -1 to 1 from its centre; `strength` fades the
@@ -80,8 +63,8 @@ pub struct Projection {
 impl Projection {
     pub fn new(card: Card, pose: Pose) -> Self {
         // The hovered side turns away, so the face looks at the pointer.
-        let (sin_yaw, cos_yaw) = (pose.x * card.angle).sin_cos();
-        let (sin_pitch, cos_pitch) = (pose.y * card.angle).sin_cos();
+        let (sin_yaw, cos_yaw) = (pose.x * MAX_ANGLE).sin_cos();
+        let (sin_pitch, cos_pitch) = (pose.y * MAX_ANGLE).sin_cos();
         let mut projection = Self {
             a11: cos_yaw,
             a21: -sin_yaw * sin_pitch,
@@ -142,10 +125,11 @@ struct Placement {
 /// so nothing jumps when the tilt starts and at rest the cover is the flat picture.
 fn placements(count: usize, card: Card, pose: Pose, projection: &Projection) -> Vec<Placement> {
     let long = card.width.max(card.height);
-    let reach = slide_per_depth(card.angle) * pose.strength;
+    // The furthest a layer slides at full tilt, per unit of its distance behind the card.
+    let reach = MAX_ANGLE.tan() / MAX_ANGLE.cos() * pose.strength;
     (0..count)
         .map(|i| {
-            let behind = i as f32 / (count - 1).max(1) as f32 * card.spread * long;
+            let behind = i as f32 / (count - 1).max(1) as f32 * LAYER_DEPTH * long;
             let scale = |side: f32| (1. - behind * reach / (side / 2.)).max(0.);
             Placement {
                 scale: (scale(card.width), scale(card.height)),
@@ -195,7 +179,7 @@ pub fn render(source: &Source, card: Card, pose: Pose) -> image::RgbaImage {
 
     let projection = Projection::new(card, pose);
     let long = card.width.max(card.height);
-    let depth_scale = card.angle.sin().max(1e-3) * long / 2.;
+    let depth_scale = MAX_ANGLE.sin() * long / 2.;
     let placements = placements(source.layers.len(), card, pose, &projection);
     let (glare_u, glare_v) = (pose.x * card.width / 2., pose.y * card.height / 2.);
     let glare_radius_sq = (long * GLARE_RADIUS).powi(2);
@@ -268,8 +252,6 @@ mod tests {
         width: 100.,
         height: 100.,
         radius: 10.,
-        angle: 0.11,
-        spread: 0.,
     };
 
     fn grey() -> Source {
@@ -334,7 +316,6 @@ mod tests {
             width: 400.,
             height: 400.,
             radius: 0.,
-            ..CARD
         };
         let limit = 200. * (1. + MAX_OVERHANG) + 1.;
         for (x, y) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.), (0., -1.)] {
@@ -380,16 +361,12 @@ mod tests {
 
     #[test]
     fn the_front_layer_lies_on_the_card_and_the_back_one_slides() {
-        let card = Card {
-            spread: spread(0.5, CARD.angle),
-            ..CARD
-        };
         let pose = Pose {
             x: 1.,
             y: 0.,
             strength: 1.,
         };
-        let placed = placements(3, card, pose, &Projection::new(card, pose));
+        let placed = placements(3, CARD, pose, &Projection::new(CARD, pose));
         assert_eq!((placed[0].scale, placed[0].shift.0), ((1., 1.), 0.));
         assert!(placed[1].shift.0 > 0. && placed[2].shift.0 > placed[1].shift.0);
         assert!(placed[1].scale.0 < 1. && placed[2].scale.0 < placed[1].scale.0);
@@ -397,38 +374,25 @@ mod tests {
 
     #[test]
     fn no_layer_shows_its_edge_at_any_tilt() {
-        for angle in [0.11, 0.35] {
-            for depth in [0.5, 1.5] {
-                let card = Card {
-                    angle,
-                    spread: spread(depth, angle),
-                    ..CARD
-                };
-                for (x, y, strength) in [
-                    (1., 1., 1.),
-                    (-1., 1., 1.),
-                    (1., 0., 1.),
-                    (0.5, -0.5, 0.5),
-                    (0.1, 0.1, 0.1),
-                ] {
-                    let pose = Pose { x, y, strength };
-                    for placed in placements(4, card, pose, &Projection::new(card, pose)) {
-                        let reach = |scale: f32, shift: f32| 50. * scale + shift.abs();
-                        assert!(reach(placed.scale.0, placed.shift.0) <= 50.01, "{pose:?}");
-                        assert!(reach(placed.scale.1, placed.shift.1) <= 50.01, "{pose:?}");
-                    }
-                }
+        for (x, y, strength) in [
+            (1., 1., 1.),
+            (-1., 1., 1.),
+            (1., 0., 1.),
+            (0.5, -0.5, 0.5),
+            (0.1, 0.1, 0.1),
+        ] {
+            let pose = Pose { x, y, strength };
+            for placed in placements(4, CARD, pose, &Projection::new(CARD, pose)) {
+                let reach = |scale: f32, shift: f32| 50. * scale + shift.abs();
+                assert!(reach(placed.scale.0, placed.shift.0) <= 50.01, "{pose:?}");
+                assert!(reach(placed.scale.1, placed.shift.1) <= 50.01, "{pose:?}");
             }
         }
     }
 
     #[test]
     fn layers_at_rest_are_the_flat_cover() {
-        let card = Card {
-            spread: spread(1.5, CARD.angle),
-            ..CARD
-        };
-        let image = render(&two_layers(), card, Pose::default());
+        let image = render(&two_layers(), CARD, Pose::default());
         let margin = CARD.margin() as u32;
         let at = |x: u32, y: u32| image.get_pixel(margin + x, margin + y).0;
         assert_eq!(at(50, 50), [100, 100, 100, 255]);

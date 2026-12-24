@@ -135,8 +135,6 @@ mod tests {
         width: 600.,
         height: 600.,
         radius: 12.,
-        angle: 0.11,
-        spread: 0.,
     };
 
     /// Alpha at `(x, y)` in logical pixels from the cover's top left corner.

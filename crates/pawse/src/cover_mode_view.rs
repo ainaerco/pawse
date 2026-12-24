@@ -16,7 +16,7 @@ use gpui_component::tooltip::Tooltip;
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_backdrop;
 use crate::cover_layers::{self, CoverLayers, LayeredCover};
-use crate::cover_tilt::{self, CoverTilt, TuningPanel};
+use crate::cover_tilt::{self, CoverTilt};
 use crate::cover_volume::CoverVolume;
 use crate::footer::{ToggleLyricsEvent, ToggleQueueEvent};
 use crate::library_service::LibraryEvent;
@@ -32,7 +32,6 @@ use crate::track_progress_slider::TrackProgressSlider;
 
 pub const COVER_RADIUS: f32 = 12.;
 const COVER_MARGIN: f32 = 40.;
-const TUNING_INSET: f32 = 12.;
 const COVER_MIN_SIDE: f32 = 120.;
 const COVER_TEXT_GAP: f32 = 16.;
 const COVER_TEXT_LINE: f32 = 30.;
@@ -95,7 +94,6 @@ pub struct CoverModeView {
     controls_held: bool,
     spectrum: Entity<SpectrumView>,
     tilt: Entity<CoverTilt>,
-    tuning: Entity<TuningPanel>,
     ink_thumb: Option<usize>,
     cover_volume: Entity<CoverVolume>,
     progress: Entity<TrackProgressSlider>,
@@ -527,7 +525,6 @@ impl CoverModeView {
         });
         let spectrum = cx.new(SpectrumView::new);
         let tilt = cx.new(|_| CoverTilt::default());
-        let tuning = cx.new(|cx| TuningPanel::new(tilt.clone(), cx));
         let tilt_subscription = cx.observe(&tilt, |_, _, cx| cx.notify());
 
         let is_playing = cx
@@ -572,7 +569,6 @@ impl CoverModeView {
             controls_held: false,
             spectrum,
             tilt,
-            tuning,
             ink_thumb: None,
             cover_volume,
             progress,
@@ -1520,13 +1516,6 @@ impl Render for CoverModeView {
                 .absolute()
                 .size_full()
             })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(TUNING_INSET))
-                    .left(px(TUNING_INSET))
-                    .child(self.tuning.clone()),
-            )
     }
 }
 

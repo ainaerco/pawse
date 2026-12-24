@@ -1,5 +1,4 @@
 mod shadow;
-mod tuning;
 mod warp;
 
 use std::sync::Arc;
@@ -10,7 +9,6 @@ use gpui::{
     Pixels, Point, RenderImage, Size, Styled, Task, Window, canvas, img, px,
 };
 
-pub use self::tuning::TuningPanel;
 use self::warp::{Card, Pose, Source};
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_layers::{self, CoverLayers};
@@ -23,26 +21,6 @@ const FOLLOW_TAU: f32 = 0.09;
 const SETTLE_TAU: f32 = 0.16;
 const DT_MAX: f32 = 0.05;
 const EPS: f32 = 0.002;
-
-/// Rotation at full deflection, radians (6.3°).
-const DEFAULT_ANGLE: f32 = 0.11;
-/// Distance between the front and the back layer, in long sides of the cover.
-const DEFAULT_DEPTH: f32 = 0.5;
-
-#[derive(Clone, Copy)]
-struct Tuning {
-    depth: f32,
-    angle: f32,
-}
-
-impl Default for Tuning {
-    fn default() -> Self {
-        Self {
-            depth: DEFAULT_DEPTH,
-            angle: DEFAULT_ANGLE,
-        }
-    }
-}
 
 struct Prepared {
     origin: Arc<RenderImage>,
@@ -76,7 +54,6 @@ pub struct CoverTilt {
     pose: Pose,
     stepped_at: Option<Instant>,
     system_reduced: bool,
-    tuning: Tuning,
     prepared: Option<Prepared>,
     preparing: Option<(Arc<RenderImage>, Task<()>)>,
     drawn: Option<Drawn>,
@@ -168,27 +145,6 @@ fn prepare(
 }
 
 impl CoverTilt {
-    fn set_depth(&mut self, depth: f32, cx: &mut Context<Self>) {
-        self.tuning.depth = depth;
-        cx.notify();
-    }
-
-    fn set_angle(&mut self, angle: f32, cx: &mut Context<Self>) {
-        self.tuning.angle = angle;
-        cx.notify();
-    }
-
-    fn card(&self, width: f32, height: f32, radius: f32) -> Card {
-        let Tuning { depth, angle } = self.tuning;
-        Card {
-            width,
-            height,
-            radius,
-            angle,
-            spread: warp::spread(depth, angle),
-        }
-    }
-
     fn point_at(&mut self, pointer: Option<(f32, f32)>, cx: &mut Context<Self>) {
         if self.pointer == pointer {
             return;
@@ -237,7 +193,11 @@ impl CoverTilt {
         radius: f32,
         cx: &mut Context<Self>,
     ) -> Arc<RenderImage> {
-        let card = self.card(width, height, radius);
+        let card = Card {
+            width,
+            height,
+            radius,
+        };
         if let Some(drawn) = &self.drawn_shadow
             && drawn.card == card
             && drawn.pose == self.pose
@@ -293,11 +253,11 @@ impl CoverTilt {
 
         let device = window.scale_factor();
         let scale = device * (MAX_SIDE / (width.max(height) * device)).min(1.);
-        let card = self.card(
-            (width * scale).round(),
-            (height * scale).round(),
-            radius * scale,
-        );
+        let card = Card {
+            width: (width * scale).round(),
+            height: (height * scale).round(),
+            radius: radius * scale,
+        };
         self.ensure_prepared(&cover, layers, card, cx);
         let Some(source) = self
             .prepared
