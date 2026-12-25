@@ -21,6 +21,7 @@ leaves the window. One `CoverTilt` entity, held by `CoverModeView`; the mini pla
 - The layers travel inside the cover picture: a zip of 2 to 8 pictures appended to
   `cover.jpg` (`copy /b cover.jpg + layers.zip`). Any viewer shows the plain cover, and a
   Subsonic server passes the file on. The embedded picture of a file works the same way.
+  Layers over `MAX_BYTES` or `MAX_PIXELS` together are refused: the plain cover is shown.
 - The pictures are ordered by the numbers in their names, the lowest in front; if only the
   first of them is opaque it is the back and the order is reversed. Different sizes are
   stretched to the first one's.

@@ -8,8 +8,10 @@ use image::imageops::{FilterType, resize};
 use crate::cover_tilt;
 
 const MAX_LAYERS: usize = 8;
-const MAX_LAYER_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_LAYER_SIDE: u32 = 8192;
+/// Of all the layer files together: the web remote sends them in one answer.
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Of all the layers together, 256 MB once decoded.
+const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// Longest side of the picture shown at rest.
 const MAX_FLAT_SIDE: u32 = 2048;
 /// A layer whose every pixel is at least this opaque can be the back.
@@ -100,7 +102,12 @@ struct Layer {
     image: RgbaImage,
 }
 
-/// The pictures of the archive, front first.
+fn image_reader(file: &[u8]) -> std::io::Result<image::ImageReader<Cursor<&[u8]>>> {
+    image::ImageReader::new(Cursor::new(file)).with_guessed_format()
+}
+
+/// The pictures of the archive, front first. Nothing is decoded before the limits are
+/// checked.
 fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<Layer>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut names: Vec<String> = archive
@@ -115,29 +122,36 @@ fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<Layer>> {
         names.len()
     );
     names.sort_by_cached_key(|name| natural_key(name));
-    let layers = names
-        .iter()
-        .map(|name| {
-            let mut packed = Vec::new();
-            archive
-                .by_name(name)?
-                .take(MAX_LAYER_BYTES + 1)
-                .read_to_end(&mut packed)?;
-            anyhow::ensure!(
-                packed.len() as u64 <= MAX_LAYER_BYTES,
-                "{name} is too large"
-            );
-            let mut reader = image::ImageReader::new(Cursor::new(&packed)).with_guessed_format()?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(MAX_LAYER_SIDE);
-            limits.max_image_height = Some(MAX_LAYER_SIDE);
-            reader.limits(limits);
+    let mut files = Vec::with_capacity(names.len());
+    let mut bytes_left = MAX_BYTES;
+    let mut pixels = 0;
+    for name in &names {
+        let mut file = Vec::new();
+        archive
+            .by_name(name)?
+            .take(bytes_left + 1)
+            .read_to_end(&mut file)?;
+        bytes_left = bytes_left
+            .checked_sub(file.len() as u64)
+            .ok_or_else(|| anyhow::anyhow!("the layers take over {MAX_BYTES} bytes"))?;
+        let (w, h) = image_reader(&file)?.into_dimensions()?;
+        pixels += u64::from(w) * u64::from(h);
+        anyhow::ensure!(
+            pixels <= MAX_PIXELS,
+            "the layers have over {MAX_PIXELS} pixels"
+        );
+        files.push(file);
+    }
+    let layers = files
+        .into_iter()
+        .map(|file| {
+            let reader = image_reader(&file)?;
             let content_type = reader
                 .format()
                 .map_or("image/png", |format| format.to_mime_type());
             let image = reader.decode()?.into_rgba8();
             Ok(Layer {
-                file: packed,
+                file,
                 content_type,
                 image,
             })
@@ -316,6 +330,36 @@ mod tests {
             ]))
             .is_none()
         );
+    }
+
+    #[rstest]
+    #[case::one(1, 0)]
+    #[case::two(2, 2)]
+    #[case::most(MAX_LAYERS, MAX_LAYERS)]
+    #[case::too_many(MAX_LAYERS + 1, 0)]
+    fn only_a_sensible_number_of_layers_is_taken(#[case] packed_in: usize, #[case] found: usize) {
+        let names: Vec<String> = (0..packed_in).map(|i| format!("{i}.png")).collect();
+        let layers: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), png(&cutout())))
+            .collect();
+        assert_eq!(files(&packed(&layers)).len(), found);
+    }
+
+    #[test]
+    fn layers_too_large_to_hold_are_refused() {
+        // Only the header of a 6000 × 6000 bitmap: the size alone must be enough.
+        let side = 6000_u32.to_le_bytes();
+        let huge = [
+            &b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0"[..],
+            &side,
+            &side,
+            b"\x01\0\x18\0",
+            &[0; 24],
+        ]
+        .concat();
+        let error = unpack(&packed(&[("1.bmp", huge.clone()), ("2.bmp", huge)])).err();
+        assert!(error.is_some_and(|e| e.to_string().contains("pixels")));
     }
 
     #[test]
