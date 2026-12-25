@@ -173,6 +173,9 @@ pub struct TrackLyrics {
 pub trait LibraryReader: Send + Sync + 'static {
     fn cover(&self, id: i64, size: CoverSize) -> Option<Vec<u8>>;
     fn cover_original(&self, id: i64) -> Option<(Vec<u8>, String)>;
+    /// The layers of a layered cover, front first, each a picture file with its content
+    /// type. Empty for a plain cover, `None` when the picture could not be read.
+    fn cover_layers(&self, id: i64) -> Option<Vec<(Vec<u8>, &'static str)>>;
     fn artists(&self, sort: ArtistSort, desc: bool) -> Vec<ArtistEntry>;
     fn artist_detail(&self, artist_id: i64, full: bool) -> Option<ArtistDetail>;
     fn albums(&self, sort: AlbumSort, desc: bool) -> Vec<AlbumEntry>;

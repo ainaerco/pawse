@@ -175,6 +175,7 @@ export class Remote {
   volumeLocked = $state(false);
 
   coverUrl = $derived(this.coverId !== null ? `/api/cover?id=${this.coverId}&size=full` : null);
+  coverThumbUrl = $derived(this.coverId !== null ? `/api/cover?id=${this.coverId}` : null);
   currentTrackId = $derived(
     this.queueIndex !== null ? (this.queue[this.queueIndex]?.id ?? null) : null,
   );

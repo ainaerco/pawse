@@ -1224,8 +1224,11 @@ keeps the Artists tab's bounded photo stores.
   `view_order`, like the desktop tabs. The artist grouping is a shared `AtomicU8`
   (`set_artists_grouping`), so flipping the setting re-points the remote without
   rebuilding it. `artist_detail` marks partial albums and `full` expands them
-  (`artist_display_tracks`, as on the desktop artist page). Covers over `WEB_COVER_MAX`
-  are re-encoded as JPEG.
+  (`artist_display_tracks`, as on the desktop artist page).
+- `cover_original` (`/api/cover?size=full`) asks a server for a cover scaled to
+  `WEB_COVER_MAX`, like Cover view; a local one over that size is re-encoded as JPEG.
+  `cover_layers` (`/api/cover/layers`) sends the untouched layer files of a layered cover,
+  all in one answer (`web/src/lib/cover/doc.md`). Nothing is kept between requests.
 - The remote has no authentication: whoever reaches the port on the LAN can read the
   library, the listening history included, and control playback. It is off by default. The
   owner chose to keep Home and History open like the rest; a login would have to cover

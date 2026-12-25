@@ -81,8 +81,27 @@ fn natural_key(path: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// The pictures of the archive in the order of their names.
-fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<RgbaImage>> {
+/// The layers' own files, front first, with their content types; empty for a plain picture.
+pub fn files(bytes: &[u8]) -> Vec<(Vec<u8>, &'static str)> {
+    if !holds_archive(bytes) {
+        return Vec::new();
+    }
+    unpack(bytes)
+        .inspect_err(|e| log::warn!("cover layers: {e:#}"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|layer| (layer.file, layer.content_type))
+        .collect()
+}
+
+struct Layer {
+    file: Vec<u8>,
+    content_type: &'static str,
+    image: RgbaImage,
+}
+
+/// The pictures of the archive, front first.
+fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<Layer>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut names: Vec<String> = archive
         .file_names()
@@ -96,7 +115,7 @@ fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<RgbaImage>> {
         names.len()
     );
     names.sort_by_cached_key(|name| natural_key(name));
-    names
+    let layers = names
         .iter()
         .map(|name| {
             let mut packed = Vec::new();
@@ -108,14 +127,23 @@ fn unpack(bytes: &[u8]) -> anyhow::Result<Vec<RgbaImage>> {
                 packed.len() as u64 <= MAX_LAYER_BYTES,
                 "{name} is too large"
             );
-            let mut reader = image::ImageReader::new(Cursor::new(packed)).with_guessed_format()?;
+            let mut reader = image::ImageReader::new(Cursor::new(&packed)).with_guessed_format()?;
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(MAX_LAYER_SIDE);
             limits.max_image_height = Some(MAX_LAYER_SIDE);
             reader.limits(limits);
-            Ok(reader.decode()?.into_rgba8())
+            let content_type = reader
+                .format()
+                .map_or("image/png", |format| format.to_mime_type());
+            let image = reader.decode()?.into_rgba8();
+            Ok(Layer {
+                file: packed,
+                content_type,
+                image,
+            })
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+    Ok(front_first(layers))
 }
 
 fn is_opaque(image: &RgbaImage) -> bool {
@@ -123,18 +151,18 @@ fn is_opaque(image: &RgbaImage) -> bool {
 }
 
 /// The lowest number is the front, unless only that one could be the back.
-fn front_first(mut images: Vec<RgbaImage>) -> Vec<RgbaImage> {
-    if let [first, .., last] = images.as_slice()
-        && is_opaque(first)
-        && !is_opaque(last)
+fn front_first(mut layers: Vec<Layer>) -> Vec<Layer> {
+    if let [first, .., last] = layers.as_slice()
+        && is_opaque(&first.image)
+        && !is_opaque(&last.image)
     {
-        images.reverse();
+        layers.reverse();
     }
-    images
+    layers
 }
 
-fn stack(images: Vec<RgbaImage>) -> anyhow::Result<LayeredCover> {
-    let mut images = front_first(images);
+fn stack(layers: Vec<Layer>) -> anyhow::Result<LayeredCover> {
+    let mut images: Vec<RgbaImage> = layers.into_iter().map(|layer| layer.image).collect();
     let (w, h) = images[0].dimensions();
     anyhow::ensure!(w > 0 && h > 0, "an empty picture");
     let flat_size = fitted(w, h, MAX_FLAT_SIDE);
@@ -253,6 +281,7 @@ mod tests {
         let plain = png(&filled(RED));
         assert!(!holds_archive(&plain));
         assert!(decode(&plain).is_none());
+        assert!(files(&plain).is_empty());
     }
 
     #[rstest]
@@ -269,6 +298,8 @@ mod tests {
         assert_eq!(cover.aspect, 1.);
         assert_eq!(cover.layers.images.len(), 2);
         assert_eq!(cover.layers.images[0].get_pixel(7, 0)[3], 0);
+        let front_file = (png(&cutout()), "image/png");
+        assert_eq!(files(&bytes).first(), Some(&front_file));
         // BGRA.
         let flat = cover.flat.as_bytes(0).unwrap();
         assert_eq!(flat[..4], [0, 0, 255, 255]);
