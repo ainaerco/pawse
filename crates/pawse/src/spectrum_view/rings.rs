@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::bars::{CAP, CAP_ALPHA};
+use super::halo::halo;
 use super::paint::{
     Align, Area, Frame, OVERLAP, at_level, device_pixel, dot, parts, readout_line, sampled,
 };
@@ -455,6 +456,24 @@ fn rays(frame: &Frame, origin: Point<Pixels>, area: Area, window: &mut Window) {
     let seam = rays.seam();
     let hovered = frame.readout.map(|(index, _)| index);
     let mut lit = None;
+    let edge_light = |foot: &Foot| {
+        frame.edge.map(|edge| {
+            let at = point(foot.at.x - area.reach, foot.at.y - area.reach);
+            let (w, h) = (area.width - area.reach * 2., area.height - area.reach * 2.);
+            edge.at(at, w, h)
+        })
+    };
+    halo(frame, origin, window, |halo| {
+        for i in 0..count {
+            let level = seam.shown(frame, frame.analyzer.levels(), i);
+            let (foot, _) = rays.foot(i);
+            let color = match edge_light(&foot) {
+                Some(light) => edge_color(frame, light, level),
+                None => seam.color(frame, i, level),
+            };
+            halo.bar(foot.at, foot.out(level * length), rays.width, color, level);
+        }
+    });
     window.paint_layer(|window| {
         for i in 0..count {
             let level = seam.shown(frame, frame.analyzer.levels(), i);
@@ -486,10 +505,7 @@ fn rays(frame: &Frame, origin: Point<Pixels>, area: Area, window: &mut Window) {
             }
             let ends = (-inner, long);
             let scale = (-length * RAY_DARK, length);
-            if let Some(edge) = frame.edge {
-                let at = point(foot.at.x - area.reach, foot.at.y - area.reach);
-                let (w, h) = (area.width - area.reach * 2., area.height - area.reach * 2.);
-                let light = edge.at(at, w, h);
+            if let Some(light) = edge_light(&foot) {
                 let color = |level| edge_color(frame, light, level);
                 paint_ray(frame, color, level, foot.normal, ends, scale, piece);
             } else {
@@ -570,20 +586,31 @@ fn circle(frame: &Frame, origin: Point<Pixels>, area: Area, window: &mut Window,
         frame.palette.bg.opacity(RECORD),
         BorderStyle::Solid,
     ));
+    let color = |i: usize, foot: Foot| {
+        let light = frame.edge.map(|edge| {
+            let (w, h) = (area.width, area.height);
+            let out = (w / 2. / foot.normal.x.abs()).min(h / 2. / foot.normal.y.abs());
+            let hit = point(w / 2. + foot.normal.x * out, h / 2. + foot.normal.y * out);
+            edge.at(hit, w, h)
+        });
+        move |level| match light {
+            Some(light) => edge_color(frame, light, level),
+            None => seam.color(frame, i, level),
+        }
+    };
+    halo(frame, origin, window, |halo| {
+        for i in 0..circle.count {
+            let (level, long) = long(i);
+            let foot = circle.foot(i);
+            let color = color(i, foot)(level);
+            halo.bar(foot.at, foot.out(long), circle.width, color, level);
+        }
+    });
     window.paint_layer(|window| {
         for i in 0..circle.count {
             let (level, long) = long(i);
             let foot = circle.foot(i);
-            let light = frame.edge.map(|edge| {
-                let (w, h) = (area.width, area.height);
-                let out = (w / 2. / foot.normal.x.abs()).min(h / 2. / foot.normal.y.abs());
-                let hit = point(w / 2. + foot.normal.x * out, h / 2. + foot.normal.y * out);
-                edge.at(hit, w, h)
-            });
-            let color = |level| match light {
-                Some(light) => edge_color(frame, light, level),
-                None => seam.color(frame, i, level),
-            };
+            let color = color(i, foot);
             paint_ray(
                 frame,
                 color,

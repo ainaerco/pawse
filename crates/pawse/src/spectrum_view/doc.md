@@ -23,6 +23,7 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   frequency axis, and their drawing.
 - `edge.rs` — `Edge`: the colours along the cover's edge, for the rings.
 - `glow.rs` — `Glow`: the light behind the cover on a beat; `glow_under`, which places it.
+- `halo.rs` — `halo`: the light around bars, rays and curves on a beat.
 - `ramp.rs` — `Ramp`: the five-colour scale of the bars and rings.
 - `settings.rs` — `settings_group`: Style (a dropdown grouped into curves, bars and rings: nine
   names do not fit a button row), Colour by frequency, Colours from the cover's edge, Exposure
@@ -81,17 +82,23 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   moment. `tick` gives the window it just read to `spectrum::Beat` (`spectrum/src/doc.md`,
   "Beat") and `Frame::pulse` carries the result, 0 to 1. Off, nothing listens, and a pulse
   of 0 draws exactly as before.
-- It changes colours only, never levels, peaks, heights or readouts. Curves fill denser
-  (`PULSE_FILL`), the line stays. Bars and rings get half a stop more light (`PULSE_STOPS`,
-  `Ramp::gain`), on a light background half a stop less: always away from the background,
-  so they stand out more on every theme and with every colouring. An exposed colour
+- It changes colours only, never levels, peaks, heights or readouts. Bars and rings get half a
+  stop more light (`PULSE_STOPS`, `Ramp::gain`), on a light background half a stop less:
+  always away from the background, so they stand out more on every theme and with every colouring. An exposed colour
   gets no more than its brightest channel has room for, so it keeps its hue and does not turn
   pale; a peak at full level is already as bright as it gets. Caps, grid and text stay.
-- A soft light in the theme's accent comes up behind the cover with the pulse (`glow.rs`).
-  gpui has no blur, so it is one small image (`TEXEL`), baked off the UI thread per cover
-  size, tilt and colour; else a pulse only changes its opacity, and between pulses nothing is
-  drawn and no tilt is followed. While the cover turns the glow is a frame or two behind it,
-  which its full alpha close to the edge hides.
+- That lift alone is hard to see, as the bars move with the same hit and exposed ones have no
+  room for it. So the shapes also get a halo in their own colours (`halo.rs`), stronger the
+  louder they are. gpui blurs boxes on the GPU (`paint_drop_shadows`) but no paths: a bar
+  is one box per colour part, a slanted ray a row of squares as large as it (`beads`), a
+  curve a row of columns under its line, dimmer (`CURVE_LIGHT`) and kept inside the plot's
+  sides and floor. On the cover that is as much as leaves the line apart from its area.
+- A soft light in the theme's accent comes up behind the cover with the pulse (`glow.rs`): the
+  alpha of the cover as it is tilted (`cover_tilt::Outline`: the card with its rounded corners,
+  whatever the picture's own transparency, like the shadow), blurred. It is one small image
+  (`TEXEL`), baked off the UI thread per cover size, tilt and colour; else a pulse only changes
+  its opacity, and between pulses nothing is drawn and no tilt is followed. While the cover
+  turns the glow is a frame or two behind it.
   Its outermost texels are clipped: stretched, they take in a neighbour in the atlas. An
   accent that is a dark grey, as in the default light theme, gives no light (`shines`): it
   would be a second shadow.
@@ -101,9 +108,8 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 - The cover view places it first, `absolute`, so it takes no room: under the shadow, inside
   the cover's page, so it slides with it; under the rays for Rays, where it stays with
   them. On each side it fades out inside the free space (`StackLayout::room`): the view clips
-  it at the title bar and the lyrics panel, and a cut would show. It starts at the cover's
-  rounded edge as it is tilted (`cover_tilt::Outline`) and ends at a flat box, so a corner
-  that leans out never meets a clip.
+  it at the title bar and the lyrics panel, and a cut would show. Where the blur would go on,
+  it fades out over the last `FADE`.
 - The cover itself never scales with a beat: a tilted one would be redrawn on the CPU.
 - The analyzer style measures, so it does not answer (`shows_beats`) and the switch is
   disabled with it.

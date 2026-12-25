@@ -1275,7 +1275,6 @@ impl Render for CoverModeView {
         let glowing = spectrum_view::Cover {
             width: cover_w,
             height: cover_h,
-            radius: COVER_RADIUS,
             outline: self.tilt.read(cx).outline(cover_w, cover_h, COVER_RADIUS),
         };
         let glow = self.spectrum.update(cx, |view, cx| {

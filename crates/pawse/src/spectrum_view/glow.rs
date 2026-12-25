@@ -12,11 +12,16 @@ use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_skin::color::to_oklch;
 use crate::cover_tilt::Outline;
 
-/// The glow's opacity at the cover's edge at the height of the strongest beat.
-const OPACITY: f32 = 0.3;
+/// The glow's opacity at the height of the strongest beat where it is not blurred out; at the
+/// cover's edge half of it is left.
+const OPACITY: f32 = 0.6;
 /// How far it reaches at most past a cover of `SIDE`; smaller covers scale it down.
 const REACH: f32 = 110.;
 const SIDE: f32 = 600.;
+/// The blur's standard deviation, as a share of the reach: little is left where it ends.
+const BLUR: f32 = 0.45;
+/// How far before the edge of its box the glow starts to fade out.
+const FADE: f32 = 60.;
 /// One more texel on each side is baked and clipped: stretched, the outermost one takes in
 /// the image's neighbour in the atlas.
 const TEXEL: f32 = 4.;
@@ -32,7 +37,6 @@ const GREY: f32 = 0.04;
 pub struct Cover {
     pub width: f32,
     pub height: f32,
-    pub radius: f32,
     pub outline: Outline,
 }
 
@@ -48,9 +52,10 @@ pub struct Room {
 struct Shape {
     width: f32,
     height: f32,
-    radius: f32,
     /// The cover's edge, tilted: the box above is the flat one.
     outline: Outline,
+    /// The standard deviation of the blur.
+    blur: f32,
     /// How far the glow goes on each side.
     reach: Room,
     color: Hsla,
@@ -62,7 +67,6 @@ impl Shape {
         let Cover {
             width,
             height,
-            radius,
             outline,
         } = cover;
         let most = REACH * (width.max(height) / SIDE).clamp(0.4, 1.);
@@ -70,8 +74,8 @@ impl Shape {
         Self {
             width,
             height,
-            radius,
             outline,
+            blur: most * BLUR,
             reach: Room {
                 side: within(room.side),
                 top: within(room.top),
@@ -104,7 +108,7 @@ fn shines(color: Hsla) -> bool {
     color.l >= DARK || color.c >= GREY
 }
 
-/// The baked image: one colour, its alpha full under the tilted cover and fading out around it.
+/// The baked image: the blurred alpha of the tilted cover in one colour.
 #[derive(Default)]
 pub struct Glow {
     baked: Option<(Shape, Arc<RenderImage>)>,
@@ -210,35 +214,71 @@ pub fn glow_under(glow: GlowFrame, inset: f32) -> impl IntoElement {
         )
 }
 
+/// The tilted cover's alpha, blurred, in the glow's colour.
 fn bake(shape: Shape) -> image::RgbaImage {
     let (width, height) = shape.glow_size();
     let (width, height) = (width + TEXEL * 2., height + TEXEL * 2.);
-    let texels = |length: f32| (length / TEXEL).ceil().max(1.) as u32;
+    let texels = |length: f32| (length / TEXEL).ceil().max(1.) as usize;
     let (columns, rows) = (texels(width), texels(height));
+    let Room { side, top, bottom } = shape.reach;
+    // The middle of a texel, from the middle of the glow's box.
+    let x = |column: usize| ((column as f32 + 0.5) / columns as f32 - 0.5) * width;
+    let y = |row: usize| ((row as f32 + 0.5) / rows as f32 - 0.5) * height;
+
+    let past_cover = shape.outline.distance();
+    let mut alpha = Vec::with_capacity(columns * rows);
+    for row in 0..rows {
+        let y = y(row) + (bottom - top) / 2.;
+        alpha.extend(
+            (0..columns).map(|column| (0.5 - past_cover(x(column), y) / TEXEL).clamp(0., 1.)),
+        );
+    }
+    let blur = shape.blur / TEXEL;
+    // Along the rows, then, turned, along the columns, and turned back.
+    let alpha = blurred_and_turned(alpha, columns, blur);
+    let alpha = blurred_and_turned(alpha, rows, blur);
+
+    // Where the blur goes on past the box, it still fades out before its edge.
+    let fade = |left: f32, reach: f32| {
+        let share = (left / reach.min(FADE)).clamp(0., 1.);
+        share * share * (3. - 2. * share)
+    };
+    let (half_w, half_h) = (width / 2. - TEXEL, height / 2. - TEXEL);
     let Rgba { r, g, b, .. } = shape.color.into();
     // gpui takes BGRA with straight alpha.
     let [b, g, r] = [b, g, r].map(|channel| (channel * 255. + 0.5) as u8);
-    let Room { side, top, bottom } = shape.reach;
-    let past_cover = shape.outline.distance();
-    let (half_w, half_h) = (width / 2. - TEXEL, height / 2. - TEXEL);
-    image::RgbaImage::from_fn(columns, rows, |column, row| {
-        // From the centre of the glow's box.
-        let x = ((column as f32 + 0.5) / columns as f32 - 0.5) * width;
-        let y = ((row as f32 + 0.5) / rows as f32 - 0.5) * height;
-        // From the tilted cover's edge to the edge of the flat box, which rounds its corners
-        // further out like the cover's.
-        let past = past_cover(x, y + (bottom - top) / 2.).max(0.);
-        let round = shape.radius + side.min(if y < 0. { top } else { bottom });
-        let (qx, qy) = (x.abs() - half_w + round, y.abs() - half_h + round);
-        let left = round - qx.max(qy).min(0.) - qx.max(0.).hypot(qy.max(0.));
-        let near = if past > 0. {
-            left.max(0.) / (past + left.max(0.))
-        } else {
-            1.
-        };
-        let alpha = near * near * (3. - 2. * near);
+    image::RgbaImage::from_fn(columns as u32, rows as u32, |column, row| {
+        let (column, row) = (column as usize, row as usize);
+        let (x, y) = (x(column), y(row));
+        let alpha = alpha[row * columns + column]
+            * fade(half_w - x.abs(), side)
+            * fade(half_h - y.abs(), if y < 0. { top } else { bottom });
         image::Rgba([b, g, r, (alpha * 255. + 0.5) as u8])
     })
+}
+
+/// Three box blurs along the rows, close to a Gaussian of the standard deviation `blur`; the
+/// result has rows and columns swapped. Outside there is nothing.
+fn blurred_and_turned(mut from: Vec<f32>, columns: usize, blur: f32) -> Vec<f32> {
+    let rows = from.len() / columns;
+    let half = (((4. * blur * blur + 1.).sqrt() - 1.) / 2.).round() as usize;
+    let share = 1. / (half * 2 + 1) as f32;
+    let mut line = vec![0.; columns];
+    for row in from.chunks_exact_mut(columns) {
+        for _ in 0..3 {
+            let mut sum: f32 = row.iter().take(half).sum();
+            for (i, out) in line.iter_mut().enumerate() {
+                sum += row.get(i + half).copied().unwrap_or(0.);
+                *out = sum * share;
+                sum -= i.checked_sub(half).map_or(0., |i| row[i]);
+            }
+            row.copy_from_slice(&line);
+        }
+    }
+    (0..columns)
+        .flat_map(|column| (0..rows).map(move |row| (column, row)))
+        .map(|(column, row)| from[row * columns + column])
+        .collect()
 }
 
 #[cfg(test)]
@@ -261,12 +301,10 @@ mod tests {
             b: 0.,
             a: 1.,
         };
-        let radius = 12.;
         let cover = Cover {
             width,
             height,
-            radius,
-            outline: Outline::posed(width, height, radius, pose.0, pose.1, pose.2),
+            outline: Outline::posed(width, height, 12., pose.0, pose.1, pose.2),
         };
         Shape::new(cover, room, orange.into())
     }
@@ -281,7 +319,7 @@ mod tests {
     #[case::tall((180., 320.), WIDE_OPEN)]
     #[case::under_a_header((600., 600.), Room { top: 24., ..WIDE_OPEN })]
     #[case::beside_a_panel((900., 400.), Room { side: 40., ..WIDE_OPEN })]
-    fn the_glow_starts_at_the_tilted_cover_and_ends_where_its_room_does(
+    fn the_glow_fades_out_from_the_cover_and_ends_where_its_room_does(
         #[case] size: (f32, f32),
         #[case] room: Room,
     ) {
@@ -290,42 +328,49 @@ mod tests {
             let Room { side, top, bottom } = shape.reach;
             assert!(side <= room.side && top <= room.top && bottom <= room.bottom);
             let image = bake(shape);
-            let glow = shape.glow_size();
             let (w, h) = (image.width(), image.height());
-            let past_cover = shape.outline.distance();
             for (column, row, pixel) in image.enumerate_pixels() {
-                let x = ((column as f32 + 0.5) / w as f32 - 0.5) * (glow.0 + TEXEL * 2.);
-                let y = ((row as f32 + 0.5) / h as f32 - 0.5) * (glow.1 + TEXEL * 2.)
-                    + (bottom - top) / 2.;
-                let past = past_cover(x, y);
-                let at = format!("{pose:?} {column} {row}: {past} {pixel:?}");
-                if past <= 0. {
-                    assert_eq!(pixel[3], 255, "{at}");
-                } else if past > 20. {
-                    assert!(pixel[3] < 252, "{at}");
-                }
                 if column == 0 || row == 0 || column == w - 1 || row == h - 1 {
-                    assert_eq!(pixel[3], 0, "{at}");
+                    assert_eq!(pixel[3], 0, "{pose:?} {column} {row}");
                 }
                 assert_eq!(pixel.0[..3], [0, 128, 255]);
+            }
+            let across: Vec<u8> = (0..w).map(|x| image.get_pixel(x, h / 2)[3]).collect();
+            let down: Vec<u8> = (0..h).map(|y| image.get_pixel(w / 2, y)[3]).collect();
+            for line in [across, down] {
+                let (first, last) = line.split_at(line.len() / 2);
+                assert!(first.is_sorted(), "{pose:?}: {first:?}");
+                assert!(last.is_sorted_by(|a, b| a >= b), "{pose:?}: {last:?}");
             }
         }
     }
 
+    /// The glow's alpha at a point measured from the cover's centre, 0 to 1.
+    fn glow_at(image: &image::RgbaImage, x: f32, y: f32) -> f32 {
+        let at = |v: f32, side: u32| (v / TEXEL + side as f32 / 2.) as u32;
+        f32::from(image.get_pixel(at(x, image.width()), at(y, image.height()))[3]) / 255.
+    }
+
     #[test]
-    fn the_glow_fades_around_a_corner_as_it_does_beside_an_edge() {
+    fn the_glow_is_the_covers_blurred_alpha() {
         let image = bake(shape((600., 600.), WIDE_OPEN));
-        let middle = image.width() / 2;
-        // From the middle of an edge, and from the rounded corner along its diagonal.
-        let start = (110. + TEXEL) / TEXEL;
-        let corner = start + 12. * (1. - 0.5_f32.sqrt()) / TEXEL;
-        for past in [20., 50., 80.] {
-            let out = past / TEXEL;
-            let beside = image.get_pixel((start - out) as u32, middle)[3];
-            let slant = (corner - out * 0.5_f32.sqrt()) as u32;
-            let around = image.get_pixel(slant, slant)[3];
-            assert!(beside.abs_diff(around) < 16, "{past}: {beside} {around}");
+        assert!(glow_at(&image, 0., 0.) > 0.99);
+        let blur = 110. * BLUR;
+        // What a Gaussian leaves of a straight edge, by standard deviations from it.
+        for (away, left) in [(-1., 0.841), (0., 0.5), (0.5, 0.309), (1., 0.159)] {
+            let alpha = glow_at(&image, 300. + away * blur, 0.);
+            assert!((alpha - left).abs() < 0.04, "{away}: {alpha}");
         }
+        let corner = glow_at(&image, 300., 300.);
+        assert!((0.2..0.27).contains(&corner), "{corner}");
+    }
+
+    #[test]
+    fn the_glow_leans_with_the_cover() {
+        let image = bake(posed((600., 600.), WIDE_OPEN, (1., 0., 1.)));
+        // The right side turned away, so it is the shorter one.
+        let (left, right) = (glow_at(&image, -290., 300.), glow_at(&image, 290., 300.));
+        assert!(left > right + 0.03, "{left} {right}");
     }
 
     #[rstest]

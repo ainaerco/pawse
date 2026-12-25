@@ -3,6 +3,7 @@ use gpui::{
     px, size,
 };
 
+use super::halo::{Halo, halo};
 use super::paint::{
     Align, Area, Frame, OVERLAP, at_level, baseline, device_pixel, parts, readout_line, rect,
     sampled,
@@ -114,6 +115,9 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, area: Area, window: &mut Wind
     if frame.style == SpectrumStyle::Bars {
         baseline(frame, origin, 0., area.width, bottom, window);
     }
+    halo(frame, origin, window, |halo| {
+        light(frame, grid, bottom, area.scale, halo)
+    });
     // One layer: nothing in it overlaps, and gpui then sorts it as a whole, not quad by quad.
     window.paint_layer(|window| match frame.style {
         SpectrumStyle::Led => lamps(frame, origin, grid, bottom, area.scale, window),
@@ -129,6 +133,36 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, area: Area, window: &mut Wind
         window,
         cx,
     );
+}
+
+/// Lights each bar as far as it is drawn, in its own colours.
+fn light(frame: &Frame, grid: Grid, bottom: f32, scale: f32, halo: &mut Halo) {
+    let height = bottom - LABEL_ROW;
+    let rows = Rows::new(height, scale);
+    for i in 0..grid.count {
+        let level = at_level(frame.style, sampled(frame.analyzer.levels(), i, grid.count));
+        if frame.style == SpectrumStyle::Mirror {
+            let top = LABEL_ROW + (1. - level) * height / 2.;
+            let color = frame.ramp_color(i, grid.count, level);
+            halo.rect(
+                point(grid.x(i), top),
+                grid.bar,
+                level * height,
+                color,
+                level,
+            );
+            continue;
+        }
+        let tip = match frame.style {
+            SpectrumStyle::Led => rows.lit(level) as f32 / rows.count as f32,
+            _ => level,
+        };
+        for (from, to, _) in parts(tip) {
+            let color = frame.ramp_color(i, grid.count, (from + to) / 2.);
+            let top = point(grid.x(i), bottom - to * height);
+            halo.rect(top, grid.bar, (to - from) * height, color, level);
+        }
+    }
 }
 
 fn columns(frame: &Frame, origin: Point<Pixels>, grid: Grid, bottom: f32, window: &mut Window) {

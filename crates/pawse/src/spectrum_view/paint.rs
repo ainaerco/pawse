@@ -6,6 +6,7 @@ use gpui::{
 use spectrum::{Analyzer, ZONES, position, zone_of};
 
 use super::edge::Edge;
+use super::halo::{Halo, REACH, STEP, halo};
 use super::ramp::{self, Ramp};
 use super::{bars, rings};
 use crate::cover_mode_view::COVER_RADIUS;
@@ -24,8 +25,8 @@ const COVER_INK_LIGHT_MIN_L: f32 = 0.72;
 const FLATNESS: f32 = 0.1;
 const MAX_STEPS: usize = 16;
 const MITER_LIMIT: f32 = 2.;
-/// How much denser a curve's fill gets while a beat pulses, as a share of its opacity.
-const PULSE_FILL: f32 = 0.5;
+/// How much of the halo a curve gets: its light also lies on the area under it.
+const CURVE_LIGHT: f32 = 0.45;
 pub(super) const OVERLAP: f32 = 1.;
 const COVER_RANGE: (f32, f32) = (-20., -76.);
 const SILHOUETTE_RANGE: (f32, f32) = (-22., -74.);
@@ -267,12 +268,6 @@ pub fn shows_beats(style: SpectrumStyle) -> bool {
     style != SpectrumStyle::Analyzer
 }
 
-/// The opacity of a curve's fill at its top and bottom, denser while a beat pulses.
-fn pulsed((top, bottom): (f32, f32), pulse: f32) -> (f32, f32) {
-    let density = 1. + PULSE_FILL * pulse;
-    (top * density, bottom * density)
-}
-
 pub fn hover_index(
     style: SpectrumStyle,
     area: Area,
@@ -455,7 +450,7 @@ fn cover(
         plot,
         frame.analyzer.levels(),
         cover_ink(frame.palette.accent, frame.cover_luma),
-        Some(pulsed(fill, frame.pulse)),
+        Some(fill),
         Some((COVER_STROKE, stroke)),
         window,
     );
@@ -500,7 +495,7 @@ fn silhouette(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
         plot,
         frame.analyzer.levels(),
         palette.accent,
-        Some(pulsed((0.32, 0.03), frame.pulse)),
+        Some((0.32, 0.03)),
         Some((1.6, 1.)),
         window,
     );
@@ -579,7 +574,7 @@ fn zones(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window, 
         plot,
         frame.analyzer.levels(),
         palette.accent,
-        Some(pulsed((0.3, 0.02), frame.pulse)),
+        Some((0.3, 0.02)),
         Some((1.5, 1.)),
         window,
     );
@@ -830,6 +825,19 @@ fn curve(
     if line.len() < 2 {
         return;
     }
+    if fill_alpha.is_some() {
+        // Kept inside the plot's sides and floor, which may be a cover's edges. Above it the
+        // light has room.
+        let mut bounds = plot.bounds(origin);
+        bounds.origin.y -= px(REACH);
+        bounds.size.height += px(REACH);
+        let mask = ContentMask { bounds };
+        window.with_content_mask(Some(mask), |window| {
+            halo(frame, origin, window, |halo| {
+                light(plot, &line, color, halo)
+            })
+        });
+    }
     if let Some((top, bottom)) = fill_alpha
         && let Some(path) = fill_path(origin, plot, &line)
     {
@@ -846,6 +854,19 @@ fn curve(
         && let Some(path) = stroke_path(origin, plot, &line, width)
     {
         window.paint_path(path, color.opacity(alpha));
+    }
+}
+
+/// Lights the area under a curve in columns as wide as the blur hides.
+fn light(plot: Plot, line: &[Point<f32>], color: Hsla, halo: &mut Halo) {
+    let column = |p: &Point<f32>| ((p.x - plot.left) / STEP) as usize;
+    for points in line.chunk_by(|a, b| column(a) == column(b)) {
+        let y = points.iter().map(|p| p.y).sum::<f32>() / points.len() as f32;
+        let left = plot.left + column(&points[0]) as f32 * STEP;
+        let width = STEP.min(plot.right() - left);
+        let tall = plot.bottom() - y;
+        let level = tall / plot.height * CURVE_LIGHT;
+        halo.rect(point(left, y), width, tall, color, level);
     }
 }
 
@@ -1432,9 +1453,12 @@ mod tests {
             (1., COVER_DARK.0, COVER_DARK.1),
         ] {
             let ink = cover_ink(accent, luma);
-            let line = over(ink, stroke, luma);
-            let rest = over(ink, pulsed(fill, 0.).0, luma);
-            let lit = over(ink, pulsed(fill, 1.).0, luma);
+            let rest = over(ink, fill.0, luma);
+            // Of a curve at full level; at its edge half of the halo is left.
+            let glow = 1. - crate::spectrum_view::halo::opacity(1., CURVE_LIGHT) / 2.;
+            let on_glow = |alpha: f32| over(ink, 1. - glow * (1. - alpha), luma);
+            let lit = on_glow(fill.0);
+            let line = on_glow(stroke);
             assert!((line - lit).abs() > 0.12, "{luma}: {line} on {lit}");
             assert!((lit - rest).abs() > 0.01, "{luma}: {rest} to {lit}");
         }

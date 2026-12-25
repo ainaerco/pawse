@@ -1,6 +1,7 @@
 mod bars;
 mod edge;
 mod glow;
+mod halo;
 mod paint;
 mod ramp;
 mod rings;
