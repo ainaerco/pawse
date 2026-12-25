@@ -1588,6 +1588,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/constant_time_eq/constant_time_eq-0.6.2.crate",
+        "sha256": "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7",
+        "dest": "cargo/vendor/constant_time_eq-0.6.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7\", \"files\": {}}",
+        "dest": "cargo/vendor/constant_time_eq-0.6.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/convert_case/convert_case-0.10.0.crate",
         "sha256": "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9",
         "dest": "cargo/vendor/convert_case-0.10.0"
@@ -10571,6 +10584,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/typed-path/typed-path-0.13.0.crate",
+        "sha256": "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
+        "dest": "cargo/vendor/typed-path-0.13.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e\", \"files\": {}}",
+        "dest": "cargo/vendor/typed-path-0.13.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/typeid/typeid-1.0.3.crate",
         "sha256": "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c",
         "dest": "cargo/vendor/typeid-1.0.3"
@@ -12906,6 +12932,19 @@
         "type": "inline",
         "contents": "{\"package\": \"bd6ca94bb7097734710aa30f08cc9979045b220e743ca3a5d6cda1bed58396e9\", \"files\": {}}",
         "dest": "cargo/vendor/zgvariant_derive-2.0.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/zip/zip-9.10.1.crate",
+        "sha256": "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611",
+        "dest": "cargo/vendor/zip-9.10.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611\", \"files\": {}}",
+        "dest": "cargo/vendor/zip-9.10.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {

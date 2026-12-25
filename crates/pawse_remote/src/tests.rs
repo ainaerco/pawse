@@ -14,6 +14,9 @@ impl LibraryReader for EmptyLibrary {
     fn cover_original(&self, _: i64) -> Option<(Vec<u8>, String)> {
         None
     }
+    fn cover_layers(&self, _: i64) -> Option<Vec<(Vec<u8>, &'static str)>> {
+        Some(Vec::new())
+    }
     fn artists(&self, _: ArtistSort, _: bool) -> Vec<ArtistEntry> {
         Vec::new()
     }

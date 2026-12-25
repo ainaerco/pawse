@@ -8,6 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -51,6 +53,7 @@ fn build_router(state: AppState) -> Router {
         .route("/api/state", get(state_handler))
         .route("/api/queue", get(queue_handler))
         .route("/api/cover", get(cover_handler))
+        .route("/api/cover/layers", get(cover_layers_handler))
         .route("/api/artists", get(artists_handler))
         .route("/api/artist", get(artist_handler))
         .route("/api/albums", get(albums_handler))
@@ -129,6 +132,29 @@ async fn cover_handler(State(state): State<AppState>, Query(query): Query<CoverQ
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await
+}
+
+/// The layers as `data:` URLs in one answer: each could otherwise cost the app another
+/// download of the whole cover from a music server.
+async fn cover_layers_handler(
+    State(state): State<AppState>,
+    Query(query): Query<CoverQuery>,
+) -> Response {
+    read(&state, move |library| {
+        match library.cover_layers(query.id) {
+            Some(layers) => {
+                let urls: Vec<String> = layers
+                    .iter()
+                    .map(|(bytes, content_type)| {
+                        format!("data:{content_type};base64,{}", BASE64.encode(bytes))
+                    })
+                    .collect();
+                ([(header::CACHE_CONTROL, "no-store")], Json(urls)).into_response()
+            }
+            None => StatusCode::BAD_GATEWAY.into_response(),
+        }
     })
     .await
 }

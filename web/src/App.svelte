@@ -7,6 +7,7 @@
   import ArtistBrowser from "./lib/ArtistBrowser.svelte";
   import PlaylistBrowser from "./lib/PlaylistBrowser.svelte";
   import LikedBrowser from "./lib/LikedBrowser.svelte";
+  import Cover from "./lib/cover/Cover.svelte";
   import VolumeControl from "./lib/VolumeControl.svelte";
   import LyricsPanel from "./lib/LyricsPanel.svelte";
   import { LyricsFeed } from "./lib/lyrics/feed.svelte";
@@ -209,9 +210,9 @@
 {/snippet}
 
 <div class="relative isolate flex min-h-[100dvh] flex-col overflow-hidden bg-neutral-950 text-neutral-100 lg:h-[100dvh] lg:flex-row">
-  {#if remote.coverUrl}
+  {#if remote.coverThumbUrl}
     <img
-      src={remote.coverUrl}
+      src={remote.coverThumbUrl}
       alt=""
       aria-hidden="true"
       class="pointer-events-none absolute inset-0 -z-10 h-full w-full scale-125 object-cover opacity-40 blur-3xl saturate-150"
@@ -290,19 +291,7 @@
 
   <main class="flex min-h-0 flex-1 items-center justify-center px-6 py-10">
     <div class="flex w-full min-w-0 max-w-sm flex-col items-center gap-8 lg:max-w-4xl lg:flex-row lg:items-center lg:gap-12 xl:max-w-5xl 2xl:gap-16">
-    <div class="aspect-square w-full overflow-hidden rounded-3xl bg-neutral-800/60 shadow-2xl ring-1 ring-white/10 lg:w-80 lg:flex-shrink-0 xl:w-96 2xl:w-[26rem]">
-      {#if remote.coverUrl}
-        <img src={remote.coverUrl} alt="" class="h-full w-full object-cover" />
-      {:else}
-        <div class="flex h-full w-full items-center justify-center text-neutral-600">
-          <svg class="h-1/3 w-1/3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-        </div>
-      {/if}
-    </div>
+    <Cover {remote} />
 
     <div class="flex w-full min-w-0 flex-col gap-8 lg:flex-1 lg:gap-10">
     <div class="w-full min-w-0 text-center lg:text-left">

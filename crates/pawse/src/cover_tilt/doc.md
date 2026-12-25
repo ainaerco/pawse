@@ -12,7 +12,24 @@ leaves the window. One `CoverTilt` entity, held by `CoverModeView`; the mini pla
   fixed light above it, its rounded outline cast straight down, further, softer and
   fainter where it stands higher. It replaces gpui's box shadows, which cannot follow a
   tilted outline and round their edges to whole pixels, which jitters.
-- `warp.rs` — pure perspective drawing on the CPU (projection, rounded edges, lighting).
+- `warp.rs` — pure perspective drawing on the CPU (projection, layers, rounded edges,
+  lighting).
+- `../cover_layers.rs` — reads the layers out of a cover file.
+
+## Layered covers
+
+- The layers travel inside the cover picture: a zip of 2 to 8 pictures appended to
+  `cover.jpg` (`copy /b cover.jpg + layers.zip`). Any viewer shows the plain cover, and a
+  Subsonic server passes the file on. The embedded picture of a file works the same way.
+  Layers over `MAX_BYTES` or `MAX_PIXELS` together are refused: the plain cover is shown.
+- The pictures are ordered by the numbers in their names, the lowest in front; if only the
+  first of them is opaque it is the back and the order is reversed. Different sizes are
+  stretched to the first one's.
+- The front layer lies on the card and never slides. The others stand evenly behind it, the
+  last one `LAYER_DEPTH` long sides away, and slide as the card turns. Each grows just
+  enough that its edges stay out of sight; the growth follows the pose's `strength`, so at
+  rest the cover is the flat picture.
+- Layers are drawn front to back, and a pixel stops at the first opaque one.
 
 ## Behaviour
 

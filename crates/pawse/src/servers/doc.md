@@ -41,9 +41,11 @@ the bytes of a track (`remote_media/doc.md`).
   in the sync queue, `LibraryEvent`s and settings rows, so two kinds at one address never
   share state) and `<kind>-cover://` locators. Do not rename.
 - A method a kind does not support keeps the trait default (an error, or nothing for
-  `lyrics`, `forget`, `peers`, `moved`, `is_placeholder_cover`); `ServerKind` must say which
+  `lyrics`, `forget`, `peers`, `moved`, `is_placeholder_cover`, `original_cover`); `ServerKind` must say which
   kinds do support it. `RemoteConfig::web_url` is what "Open in browser" opens (none for DLNA
   and torrents).
+- `original_cover(key, wanted)`: the unscaled file, for layered covers. Only Subsonic has it:
+  the song's own picture first, then its album's. `wanted` looks at the bytes.
 - `cover_art(key, max_size)`: servers that can scale get `max_size`; DLNA and torrents
   ignore it. The sync calls it from 4 threads at once, so a client must be safe to share.
 - `RemoteError`: `Unreachable` is the only one downloads retry. `NotFound` is a song the

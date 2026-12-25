@@ -21,6 +21,14 @@ impl pawse_remote::LibraryReader for TestLibrary {
         }
     }
 
+    fn cover_layers(&self, id: i64) -> Option<Vec<(Vec<u8>, &'static str)>> {
+        match id {
+            7 => Some(vec![(b"front".to_vec(), "image/webp")]),
+            6 => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
     fn artists(
         &self,
         sort: pawse_remote::ArtistSort,
@@ -206,6 +214,12 @@ fn serves_state_snapshot() {
     let large = try_get(addr, "/api/cover?id=7").expect("cover endpoint");
     assert_eq!(large, "large-bytes");
     assert!(try_get(addr, "/api/cover?id=8").is_none());
+
+    let layers = try_get(addr, "/api/cover/layers?id=7").expect("layers endpoint");
+    assert_eq!(layers.trim(), r#"["data:image/webp;base64,ZnJvbnQ="]"#);
+    let plain = try_get(addr, "/api/cover/layers?id=6").expect("layers endpoint");
+    assert_eq!(plain.trim(), "[]");
+    assert!(try_get(addr, "/api/cover/layers?id=8").is_none());
 
     let artists = try_get(addr, "/api/artists").expect("artists endpoint");
     assert!(

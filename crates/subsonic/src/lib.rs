@@ -289,6 +289,25 @@ impl Client {
         server_http::read_capped(body, MAX_COVER_BYTES).map_err(|e| Error::Transient(e.to_string()))
     }
 
+    /// The picture file as it lies on the server, with whatever follows the picture in it.
+    pub fn original_cover(&self, cover_id: &str) -> Result<Vec<u8>, Error> {
+        let body = self.binary("getCoverArt", &[("id", cover_id)])?;
+        server_http::read_capped(body, MAX_COVER_BYTES).map_err(|e| Error::Transient(e.to_string()))
+    }
+
+    /// The cover id of the album, for the id of a picture embedded in one of its songs;
+    /// `None` for any other id.
+    pub fn album_cover_id(&self, cover_id: &str) -> Result<Option<String>, Error> {
+        let Some(song_id) = embedded_cover_song(cover_id) else {
+            return Ok(None);
+        };
+        let response = self.json("getSong", &[("id", song_id)])?;
+        Ok(response["song"]["albumId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("al-{id}")))
+    }
+
     pub fn fetch_range(
         &self,
         song_id: &str,
@@ -513,6 +532,13 @@ impl ServerFailure {
             ServerFailure::Error(error) => error,
         }
     }
+}
+
+/// Navidrome's `mf-<song id>[_<hash>]`.
+fn embedded_cover_song(cover_id: &str) -> Option<&str> {
+    let id = cover_id.strip_prefix("mf-")?;
+    let id = id.split_once('_').map_or(id, |(id, _)| id);
+    (!id.is_empty()).then_some(id)
 }
 
 pub fn is_placeholder_cover(bytes: &[u8]) -> bool {

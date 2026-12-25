@@ -8,6 +8,7 @@ use music_indexer::{PreparedTrack, ScanEvent};
 use music_library::{ArtistGrouping, LibraryRepository, NewTrack, ScanTrack, SqliteLibrary};
 use nucleo_matcher::{Config, Matcher};
 
+use crate::cover_layers;
 use crate::fuzzy::fuzzy_scored;
 use crate::library_views::listening::{self, HISTORY_LIMIT, ShelfKind, WINDOW_DAYS};
 use crate::library_views::track_row::haystack;
@@ -290,6 +291,21 @@ impl LibraryAccess {
         self
     }
 
+    /// Where to ask for a cover that a music server holds.
+    fn server_cover<'a>(
+        &self,
+        source: &'a Option<(String, bool)>,
+    ) -> Option<(&crate::remote_media::RemoteMedia, i64, &'a str)> {
+        let (path, _) = source.as_ref()?;
+        let (source_id, key) = music_library::remote::parse_cover_source(path)?;
+        Some((self.media.as_ref()?, source_id, key))
+    }
+
+    fn cover_file(&self, id: i64, source: Option<(String, bool)>) -> Option<Vec<u8>> {
+        let track_path = self.repo.get_track_path_for_cover(id).ok().flatten();
+        music_indexer::metadata::load_cover_from_source(source, track_path.as_deref())
+    }
+
     fn server_lyrics(&self, track_id: i64) -> Option<String> {
         let media = self.media.as_ref()?;
         let track = self.repo.track(track_id).ok().flatten()?;
@@ -317,16 +333,32 @@ impl pawse_remote::LibraryReader for LibraryAccess {
 
     fn cover_original(&self, id: i64) -> Option<(Vec<u8>, String)> {
         let source = self.repo.get_cover_art_source(id).ok().flatten();
-        let track_path = self.repo.get_track_path_for_cover(id).ok().flatten();
-        match music_indexer::metadata::load_cover_from_source(source, track_path.as_deref()) {
+        let scaled = self
+            .server_cover(&source)
+            .and_then(|(media, source_id, key)| {
+                media
+                    .cover(source_id, key, WEB_COVER_MAX)
+                    .inspect_err(|e| log::warn!("web remote: server cover {key}: {e:?}"))
+                    .ok()
+            });
+        match scaled.or_else(|| self.cover_file(id, source)) {
             Some(bytes) => Some(transcode_web_cover(bytes)),
             None => self
-                .repo
-                .get_cover_art_large(id)
-                .ok()
-                .flatten()
+                .cover_large(id)
                 .map(|bytes| (bytes, "image/jpeg".to_string())),
         }
+    }
+
+    fn cover_layers(&self, id: i64) -> Option<Vec<(Vec<u8>, &'static str)>> {
+        let source = self.repo.get_cover_art_source(id).ok().flatten();
+        let bytes = match self.server_cover(&source) {
+            Some((media, source_id, key)) => media
+                .original_cover(source_id, key, cover_layers::holds_archive)
+                .inspect_err(|e| log::warn!("web remote: original of server cover {key}: {e:?}"))
+                .ok()?,
+            None => self.cover_file(id, source),
+        };
+        Some(bytes.map_or_else(Vec::new, |bytes| cover_layers::files(&bytes)))
     }
 
     fn artists(
