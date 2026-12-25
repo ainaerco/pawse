@@ -1258,8 +1258,28 @@ impl Render for CoverModeView {
             view.set_cover(shown_cover);
             view.set_wanted(wanted, cx);
         });
+        let tilted = if self.sliding {
+            self.tilt.update(cx, |tilt, cx| tilt.release(cx));
+            None
+        } else {
+            let layers = self.layers.clone();
+            let picture = full_img.clone().or_else(|| thumb_img.clone());
+            Some(self.tilt.update(cx, |tilt, cx| {
+                tilt.frame(picture, layers, cover_w, cover_h, COVER_RADIUS, window, cx)
+            }))
+        };
+        // After `frame`, which steps the pose the shadow is cast from and the glow follows.
+        let shadow = self.tilt.update(cx, |tilt, cx| {
+            tilt.shadow(cover_w, cover_h, COVER_RADIUS, cx)
+        });
+        let glowing = spectrum_view::Cover {
+            width: cover_w,
+            height: cover_h,
+            radius: COVER_RADIUS,
+            outline: self.tilt.read(cx).outline(cover_w, cover_h, COVER_RADIUS),
+        };
         let glow = self.spectrum.update(cx, |view, cx| {
-            view.glow((cover_w, cover_h), room, bar_colors.accent, cx)
+            view.glow(glowing, room, bar_colors.accent, cx)
         });
         // Under the rays the glow stays with them, else it belongs to the cover and slides
         // with it.
@@ -1323,103 +1343,93 @@ impl Render for CoverModeView {
                 .child(self.spectrum.clone())
         });
 
-        let cover_square = if self.sliding {
-            self.tilt.update(cx, |tilt, cx| tilt.release(cx));
-            let forward = self.slide_forward;
-            let slide_gap = (avail_w - cover_w) / 2. + COVER_SLIDE_GAP;
-            let page = cover_w + slide_gap;
-            let seq = self.slide_seq;
-            let rest = self.tilt.update(cx, |tilt, cx| {
-                tilt.shadow(cover_w, cover_h, COVER_RADIUS, cx)
-            });
-            let page_of = |thumb, full| {
-                div()
-                    .relative()
-                    .w(px(cover_w))
-                    .h(px(cover_h))
-                    .children(
-                        cover_glow
-                            .clone()
-                            .map(|glow| spectrum_view::glow_under(glow, 0.)),
-                    )
-                    .child(cover_tilt::shadow_under(rest.clone()))
-                    .child(cover_layer(
-                        thumb,
-                        full,
+        let cover_square = match tilted {
+            None => {
+                let forward = self.slide_forward;
+                let slide_gap = (avail_w - cover_w) / 2. + COVER_SLIDE_GAP;
+                let page = cover_w + slide_gap;
+                let seq = self.slide_seq;
+                let page_of = |thumb, full| {
+                    div()
+                        .relative()
+                        .w(px(cover_w))
+                        .h(px(cover_h))
+                        .children(
+                            cover_glow
+                                .clone()
+                                .map(|glow| spectrum_view::glow_under(glow, 0.)),
+                        )
+                        .child(cover_tilt::shadow_under(shadow.clone()))
+                        .child(cover_layer(
+                            thumb,
+                            full,
+                            cover_w,
+                            cover_h,
+                            COVER_RADIUS,
+                            placeholder_bg,
+                            placeholder_fg,
+                        ))
+                };
+                let outgoing = page_of(self.prev_large_cover.clone(), self.prev_full_cover.clone());
+                let incoming = page_of(thumb_img, full_img);
+                let (first, second) = if forward {
+                    (outgoing, incoming)
+                } else {
+                    (incoming, outgoing)
+                };
+                div().relative().w(px(cover_w)).h(px(cover_h)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h(px(cover_h))
+                        .flex()
+                        .flex_row()
+                        .gap(px(slide_gap))
+                        .child(first.flex_shrink_0())
+                        .child(second.flex_shrink_0())
+                        .with_animation(
+                            ("cm-cover-slide", seq),
+                            Animation::new(COVER_SLIDE).with_easing(ease_out_quint()),
+                            move |strip, delta| {
+                                let left = if forward {
+                                    -page * delta
+                                } else {
+                                    -page * (1.0 - delta)
+                                };
+                                strip.left(px(left))
+                            },
+                        ),
+                )
+            }
+            Some(frame) => {
+                let flat = if frame.image.is_some() {
+                    div().w(px(cover_w)).h(px(cover_h))
+                } else {
+                    cover_layer(
+                        thumb_img,
+                        full_img,
                         cover_w,
                         cover_h,
                         COVER_RADIUS,
                         placeholder_bg,
                         placeholder_fg,
-                    ))
-            };
-            let outgoing = page_of(self.prev_large_cover.clone(), self.prev_full_cover.clone());
-            let incoming = page_of(thumb_img, full_img);
-            let (first, second) = if forward {
-                (outgoing, incoming)
-            } else {
-                (incoming, outgoing)
-            };
-            div().relative().w(px(cover_w)).h(px(cover_h)).child(
+                    )
+                };
                 div()
-                    .absolute()
-                    .top_0()
+                    .relative()
+                    .w(px(cover_w))
                     .h(px(cover_h))
-                    .flex()
-                    .flex_row()
-                    .gap(px(slide_gap))
-                    .child(first.flex_shrink_0())
-                    .child(second.flex_shrink_0())
-                    .with_animation(
-                        ("cm-cover-slide", seq),
-                        Animation::new(COVER_SLIDE).with_easing(ease_out_quint()),
-                        move |strip, delta| {
-                            let left = if forward {
-                                -page * delta
-                            } else {
-                                -page * (1.0 - delta)
-                            };
-                            strip.left(px(left))
-                        },
-                    ),
-            )
-        } else {
-            let layers = self.layers.clone();
-            let picture = full_img.clone().or_else(|| thumb_img.clone());
-            let frame = self.tilt.update(cx, |tilt, cx| {
-                tilt.frame(picture, layers, cover_w, cover_h, COVER_RADIUS, window, cx)
-            });
-            // After `frame`, which steps the pose the shadow is cast from.
-            let shadow = self.tilt.update(cx, |tilt, cx| {
-                tilt.shadow(cover_w, cover_h, COVER_RADIUS, cx)
-            });
-            let flat = if frame.image.is_some() {
-                div().w(px(cover_w)).h(px(cover_h))
-            } else {
-                cover_layer(
-                    thumb_img,
-                    full_img,
-                    cover_w,
-                    cover_h,
-                    COVER_RADIUS,
-                    placeholder_bg,
-                    placeholder_fg,
-                )
-            };
-            div()
-                .relative()
-                .w(px(cover_w))
-                .h(px(cover_h))
-                .children(cover_glow.map(|glow| spectrum_view::glow_under(glow, 0.)))
-                .child(cover_tilt::shadow_under(shadow))
-                .child(flat)
-                .child(
-                    cover_tilt::layer(self.tilt.clone(), frame)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                )
+                    .children(cover_glow.map(|glow| spectrum_view::glow_under(glow, 0.)))
+                    .child(cover_tilt::shadow_under(shadow))
+                    .child(flat)
+                    .child(
+                        cover_tilt::layer(self.tilt.clone(), frame)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+            }
         };
 
         div()

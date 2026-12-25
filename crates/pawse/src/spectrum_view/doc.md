@@ -89,7 +89,9 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   pale; a peak at full level is already as bright as it gets. Caps, grid and text stay.
 - A soft light in the theme's accent comes up behind the cover with the pulse (`glow.rs`).
   gpui has no blur, so it is one small image (`TEXEL`), baked off the UI thread per cover
-  size and colour; a pulse only changes its opacity, and between pulses nothing is drawn.
+  size, tilt and colour; else a pulse only changes its opacity, and between pulses nothing is
+  drawn and no tilt is followed. While the cover turns the glow is a frame or two behind it,
+  which its full alpha close to the edge hides.
   Its outermost texels are clipped: stretched, they take in a neighbour in the atlas. An
   accent that is a dark grey, as in the default light theme, gives no light (`shines`): it
   would be a second shadow.
@@ -99,8 +101,9 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 - The cover view places it first, `absolute`, so it takes no room: under the shadow, inside
   the cover's page, so it slides with it; under the rays for Rays, where it stays with
   them. On each side it fades out inside the free space (`StackLayout::room`): the view clips
-  it at the title bar and the lyrics panel, and a cut would show. It does not tilt: it is full
-  under the whole cover, so a tilted one uncovers no gap.
+  it at the title bar and the lyrics panel, and a cut would show. It starts at the cover's
+  rounded edge as it is tilted (`cover_tilt::Outline`) and ends at a flat box, so a corner
+  that leans out never meets a clip.
 - The cover itself never scales with a beat: a tilted one would be redrawn on the CPU.
 - The analyzer style measures, so it does not answer (`shows_beats`) and the switch is
   disabled with it.

@@ -25,7 +25,7 @@ use crate::settings_store::{SettingsStore, SpectrumFrameRate, SpectrumStyle};
 use crate::theme_colors::Colors;
 use edge::Edge;
 use glow::Glow;
-pub use glow::{GlowFrame, Room, glow_under};
+pub use glow::{Cover, GlowFrame, Room, glow_under};
 use paint::{Area, Coloring, Frame, Palette};
 use ramp::Ramp;
 
@@ -270,10 +270,10 @@ impl SpectrumView {
         self.glow.release(cx);
     }
 
-    /// The light behind a cover of this size while a beat pulses.
+    /// The light behind this cover while a beat pulses.
     pub fn glow(
         &mut self,
-        cover: (f32, f32),
+        cover: Cover,
         room: Room,
         color: Hsla,
         cx: &mut Context<Self>,

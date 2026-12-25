@@ -9,7 +9,7 @@ use gpui::{
     Pixels, Point, RenderImage, Size, Styled, Task, Window, canvas, img, px,
 };
 
-use self::warp::{Card, Pose, Source};
+use self::warp::{Card, Pose, Projection, Source};
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_layers::{self, CoverLayers};
 
@@ -46,6 +46,26 @@ pub struct TiltFrame {
     pub image: Option<Arc<RenderImage>>,
     /// How far `image` reaches past the cover's box on every side.
     pub outset: f32,
+}
+
+/// The edge of a cover as it is posed, for what is drawn around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Outline {
+    card: Card,
+    pose: Pose,
+}
+
+impl Outline {
+    /// How far a point, measured from the centre of the cover's box, lies outside the edge;
+    /// negative inside.
+    pub fn distance(&self) -> impl Fn(f32, f32) -> f32 + use<> {
+        let card = self.card;
+        let projection = Projection::new(card, self.pose);
+        move |x, y| {
+            let (u, v) = projection.unproject(x, y);
+            warp::rounded_distance(u, v, card) * projection.zoom
+        }
+    }
 }
 
 #[derive(Default)]
@@ -182,6 +202,18 @@ impl CoverTilt {
     fn release_drawn(&mut self, cx: &mut Context<Self>) {
         if let Some(drawn) = self.drawn.take() {
             drop_atlas_tile(drawn.image, cx);
+        }
+    }
+
+    /// The edge of a `width` × `height` cover as it is posed now.
+    pub fn outline(&self, width: f32, height: f32, radius: f32) -> Outline {
+        Outline {
+            card: Card {
+                width,
+                height,
+                radius,
+            },
+            pose: self.pose,
         }
     }
 
@@ -403,8 +435,43 @@ pub fn layer(tilt: Entity<CoverTilt>, frame: TiltFrame) -> impl IntoElement + St
 }
 
 #[cfg(test)]
+impl Outline {
+    pub fn posed(width: f32, height: f32, radius: f32, x: f32, y: f32, strength: f32) -> Self {
+        let tilt = CoverTilt {
+            pose: Pose { x, y, strength },
+            ..Default::default()
+        };
+        tilt.outline(width, height, radius)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_is_the_edge_of_the_drawn_card() {
+        let card = Card {
+            width: 200.,
+            height: 120.,
+            radius: 20.,
+        };
+        let source = Source {
+            layers: vec![vec![255; 200 * 120 * 4]],
+            width: 200,
+            height: 120,
+        };
+        for (x, y, strength) in [(0., 0., 0.), (1., -1., 1.), (-0.4, 1., 1.)] {
+            let raster = warp::render(&source, card, Pose { x, y, strength });
+            let outside = Outline::posed(200., 120., 20., x, y, strength).distance();
+            let (w, h) = (raster.width() as f32, raster.height() as f32);
+            for (column, row, pixel) in raster.enumerate_pixels() {
+                let away = outside(column as f32 + 0.5 - w / 2., row as f32 + 0.5 - h / 2.);
+                assert!(away < 1. || pixel[3] == 0, "{column} {row}: {away}");
+                assert!(away > -1. || pixel[3] == 255, "{column} {row}: {away}");
+            }
+        }
+    }
 
     #[test]
     fn the_pose_eases_to_its_target_and_stops_there() {

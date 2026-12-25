@@ -10,6 +10,7 @@ use gpui::{
 use super::SpectrumView;
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_skin::color::to_oklch;
+use crate::cover_tilt::Outline;
 
 /// The glow's opacity at the cover's edge at the height of the strongest beat.
 const OPACITY: f32 = 0.3;
@@ -26,6 +27,15 @@ const TOLERANCE: f32 = 0.1;
 const DARK: f32 = 0.6;
 const GREY: f32 = 0.04;
 
+/// The cover the glow lies behind: its flat box and its edge as it is tilted now.
+#[derive(Debug, Clone, Copy)]
+pub struct Cover {
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub outline: Outline,
+}
+
 /// The free space around a cover, up to where the view is clipped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
@@ -38,6 +48,9 @@ pub struct Room {
 struct Shape {
     width: f32,
     height: f32,
+    radius: f32,
+    /// The cover's edge, tilted: the box above is the flat one.
+    outline: Outline,
     /// How far the glow goes on each side.
     reach: Room,
     color: Hsla,
@@ -45,12 +58,20 @@ struct Shape {
 
 impl Shape {
     /// The glow fades out inside `room`, or a clip would cut it off in a hard edge.
-    fn new((width, height): (f32, f32), room: Room, color: Hsla) -> Self {
+    fn new(cover: Cover, room: Room, color: Hsla) -> Self {
+        let Cover {
+            width,
+            height,
+            radius,
+            outline,
+        } = cover;
         let most = REACH * (width.max(height) / SIDE).clamp(0.4, 1.);
         let within = |room: f32| room.clamp(1., most);
         Self {
             width,
             height,
+            radius,
+            outline,
             reach: Room {
                 side: within(room.side),
                 top: within(room.top),
@@ -65,7 +86,7 @@ impl Shape {
         (self.width + side * 2., self.height + top + bottom)
     }
 
-    /// Whether an image baked for this shape can stand for `other`.
+    /// Whether an image baked for this shape can stand for `other`, tilt aside.
     fn fits(&self, other: &Self) -> bool {
         let near = |from: f32, to: f32, of: f32| (from - to).abs() <= of * TOLERANCE;
         let (from, to) = (self.reach, other.reach);
@@ -83,7 +104,7 @@ fn shines(color: Hsla) -> bool {
     color.l >= DARK || color.c >= GREY
 }
 
-/// The baked image: one colour, its alpha full under the cover and fading out around it.
+/// The baked image: one colour, its alpha full under the tilted cover and fading out around it.
 #[derive(Default)]
 pub struct Glow {
     baked: Option<(Shape, Arc<RenderImage>)>,
@@ -99,10 +120,20 @@ pub struct GlowFrame {
 }
 
 impl Glow {
-    /// The image for `shape`, or the one before it until it is baked.
-    fn image(&mut self, shape: Shape, cx: &mut Context<SpectrumView>) -> Option<Arc<RenderImage>> {
-        let fits = self.baked.as_ref().is_some_and(|(of, _)| of.fits(&shape));
-        // One at a time: while a theme fades, each finished one asks for the next.
+    /// The image for `shape`, or the one before it until it is baked. A tilt is followed only
+    /// while the glow is `lit`.
+    fn image(
+        &mut self,
+        shape: Shape,
+        lit: bool,
+        cx: &mut Context<SpectrumView>,
+    ) -> Option<Arc<RenderImage>> {
+        let fits = self
+            .baked
+            .as_ref()
+            .is_some_and(|(of, _)| of.fits(&shape) && (!lit || of.outline == shape.outline));
+        // One at a time: while a theme fades or the cover turns, each finished one asks for
+        // the next.
         if !fits && self.baking.is_none() && shape.width >= 1. && shape.height >= 1. {
             let raster = cx.background_spawn(async move { bake(shape) });
             self.baking = Some(cx.spawn(async move |this, cx| {
@@ -126,11 +157,11 @@ impl Glow {
         }
     }
 
-    /// What to draw behind a cover of this size; nothing between two beats or in a colour
+    /// What to draw behind this cover; nothing between two beats or in a colour
     /// that gives no light.
     pub fn frame(
         &mut self,
-        cover: (f32, f32),
+        cover: Cover,
         room: Room,
         color: Hsla,
         pulse: f32,
@@ -141,8 +172,9 @@ impl Glow {
             return None;
         }
         let shape = Shape::new(cover, room, color);
-        let image = self.image(shape, cx)?;
-        (pulse > 0.).then_some(GlowFrame {
+        let lit = pulse > 0.;
+        let image = self.image(shape, lit, cx)?;
+        lit.then_some(GlowFrame {
             image,
             shape,
             opacity: OPACITY * pulse,
@@ -187,14 +219,23 @@ fn bake(shape: Shape) -> image::RgbaImage {
     // gpui takes BGRA with straight alpha.
     let [b, g, r] = [b, g, r].map(|channel| (channel * 255. + 0.5) as u8);
     let Room { side, top, bottom } = shape.reach;
+    let past_cover = shape.outline.distance();
+    let (half_w, half_h) = (width / 2. - TEXEL, height / 2. - TEXEL);
     image::RgbaImage::from_fn(columns, rows, |column, row| {
-        // From the cover's top left corner.
-        let x = (column as f32 + 0.5) / columns as f32 * width - TEXEL - side;
-        let y = (row as f32 + 0.5) / rows as f32 * height - TEXEL - top;
-        // How far past the cover, as a share of the reach there.
-        let across = (-x).max(x - shape.width).max(0.) / side;
-        let down = (-y / top).max((y - shape.height) / bottom).max(0.);
-        let near = (1. - across.hypot(down)).max(0.);
+        // From the centre of the glow's box.
+        let x = ((column as f32 + 0.5) / columns as f32 - 0.5) * width;
+        let y = ((row as f32 + 0.5) / rows as f32 - 0.5) * height;
+        // From the tilted cover's edge to the edge of the flat box, which rounds its corners
+        // further out like the cover's.
+        let past = past_cover(x, y + (bottom - top) / 2.).max(0.);
+        let round = shape.radius + side.min(if y < 0. { top } else { bottom });
+        let (qx, qy) = (x.abs() - half_w + round, y.abs() - half_h + round);
+        let left = round - qx.max(qy).min(0.) - qx.max(0.).hypot(qy.max(0.));
+        let near = if past > 0. {
+            left.max(0.) / (past + left.max(0.))
+        } else {
+            1.
+        };
         let alpha = near * near * (3. - 2. * near);
         image::Rgba([b, g, r, (alpha * 255. + 0.5) as u8])
     })
@@ -211,14 +252,27 @@ mod tests {
         bottom: 500.,
     };
 
-    fn shape(size: (f32, f32), room: Room) -> Shape {
+    const FLAT: (f32, f32, f32) = (0., 0., 0.);
+
+    fn posed((width, height): (f32, f32), room: Room, pose: (f32, f32, f32)) -> Shape {
         let orange = Rgba {
             r: 1.,
             g: 0.5,
             b: 0.,
             a: 1.,
         };
-        Shape::new(size, room, orange.into())
+        let radius = 12.;
+        let cover = Cover {
+            width,
+            height,
+            radius,
+            outline: Outline::posed(width, height, radius, pose.0, pose.1, pose.2),
+        };
+        Shape::new(cover, room, orange.into())
+    }
+
+    fn shape(size: (f32, f32), room: Room) -> Shape {
+        posed(size, room, FLAT)
     }
 
     #[rstest]
@@ -227,48 +281,51 @@ mod tests {
     #[case::tall((180., 320.), WIDE_OPEN)]
     #[case::under_a_header((600., 600.), Room { top: 24., ..WIDE_OPEN })]
     #[case::beside_a_panel((900., 400.), Room { side: 40., ..WIDE_OPEN })]
-    fn the_glow_is_full_at_the_cover_and_gone_where_its_room_ends(
+    fn the_glow_starts_at_the_tilted_cover_and_ends_where_its_room_does(
         #[case] size: (f32, f32),
         #[case] room: Room,
     ) {
-        let shape = shape(size, room);
-        let (width, height) = size;
-        let Room { side, top, bottom } = shape.reach;
-        assert!(side <= room.side && top <= room.top && bottom <= room.bottom);
-        let image = bake(shape);
-        let glow = shape.glow_size();
-        // Alpha at a point from the cover's top left corner.
-        let at = |x: f32, y: f32| {
-            let across = (x + side + TEXEL) / (glow.0 + TEXEL * 2.) * image.width() as f32;
-            let down = (y + top + TEXEL) / (glow.1 + TEXEL * 2.) * image.height() as f32;
-            image.get_pixel(across as u32, down as u32)[3]
-        };
-        for (x, y) in [
-            (8., height / 2.),
-            (width / 2., 8.),
-            (width / 2., height / 2.),
-        ] {
-            assert_eq!(at(x, y), 255, "{x} {y}");
+        for pose in [FLAT, (1., 1., 1.), (-1., 0.3, 1.), (0., -1., 1.)] {
+            let shape = posed(size, room, pose);
+            let Room { side, top, bottom } = shape.reach;
+            assert!(side <= room.side && top <= room.top && bottom <= room.bottom);
+            let image = bake(shape);
+            let glow = shape.glow_size();
+            let (w, h) = (image.width(), image.height());
+            let past_cover = shape.outline.distance();
+            for (column, row, pixel) in image.enumerate_pixels() {
+                let x = ((column as f32 + 0.5) / w as f32 - 0.5) * (glow.0 + TEXEL * 2.);
+                let y = ((row as f32 + 0.5) / h as f32 - 0.5) * (glow.1 + TEXEL * 2.)
+                    + (bottom - top) / 2.;
+                let past = past_cover(x, y);
+                let at = format!("{pose:?} {column} {row}: {past} {pixel:?}");
+                if past <= 0. {
+                    assert_eq!(pixel[3], 255, "{at}");
+                } else if past > 20. {
+                    assert!(pixel[3] < 252, "{at}");
+                }
+                if column == 0 || row == 0 || column == w - 1 || row == h - 1 {
+                    assert_eq!(pixel[3], 0, "{at}");
+                }
+                assert_eq!(pixel.0[..3], [0, 128, 255]);
+            }
         }
-        let beside = [
-            at(-side / 2., height / 2.),
-            at(width + side / 2., height / 2.),
-            at(width / 2., -top / 2.),
-            at(width / 2., height + bottom / 2.),
-        ];
-        assert!(
-            beside.iter().all(|alpha| (90..166).contains(alpha)),
-            "{beside:?}"
-        );
-        assert!(at(-side * 0.8, -top * 0.8) < 10);
-        let (last_x, last_y) = (image.width() - 1, image.height() - 1);
-        let border = (0..=last_x)
-            .flat_map(|x| [(x, 0), (x, last_y)])
-            .chain((0..=last_y).flat_map(|y| [(0, y), (last_x, y)]));
-        for (x, y) in border {
-            assert_eq!(image.get_pixel(x, y)[3], 0, "{x} {y}");
+    }
+
+    #[test]
+    fn the_glow_fades_around_a_corner_as_it_does_beside_an_edge() {
+        let image = bake(shape((600., 600.), WIDE_OPEN));
+        let middle = image.width() / 2;
+        // From the middle of an edge, and from the rounded corner along its diagonal.
+        let start = (110. + TEXEL) / TEXEL;
+        let corner = start + 12. * (1. - 0.5_f32.sqrt()) / TEXEL;
+        for past in [20., 50., 80.] {
+            let out = past / TEXEL;
+            let beside = image.get_pixel((start - out) as u32, middle)[3];
+            let slant = (corner - out * 0.5_f32.sqrt()) as u32;
+            let around = image.get_pixel(slant, slant)[3];
+            assert!(beside.abs_diff(around) < 16, "{past}: {beside} {around}");
         }
-        assert_eq!(image.get_pixel(0, 0).0[..3], [0, 128, 255]);
     }
 
     #[rstest]

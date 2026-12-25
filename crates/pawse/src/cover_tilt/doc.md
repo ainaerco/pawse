@@ -7,7 +7,8 @@ leaves the window. One `CoverTilt` entity, held by `CoverModeView`; the mini pla
 ## Files
 
 - `mod.rs` — `CoverTilt`: the pointer, the eased pose, the prepared copy of the cover and
-  the drawn frame; `layer`, the canvas over the cover's box.
+  the drawn frame; `layer`, the canvas over the cover's box; `Outline`, the posed cover's
+  rounded edge for what is drawn around it (the beat's glow, `spectrum_view/glow.rs`).
 - `shadow.rs` — the cover's shadow as a half-resolution image: the card floating under a
   fixed light above it, its rounded outline cast straight down, further, softer and
   fainter where it stands higher. It replaces gpui's box shadows, which cannot follow a

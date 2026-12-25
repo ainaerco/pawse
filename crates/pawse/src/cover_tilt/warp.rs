@@ -57,7 +57,7 @@ pub struct Projection {
     a32: f32,
     a33: f32,
     distance: f32,
-    zoom: f32,
+    pub zoom: f32,
 }
 
 impl Projection {
@@ -142,7 +142,9 @@ fn placements(count: usize, card: Card, pose: Pose, projection: &Projection) -> 
         .collect()
 }
 
-fn rounded_distance(u: f32, v: f32, card: Card) -> f32 {
+/// How far the point `(u, v)` of the card's plane lies outside its rounded edge; negative
+/// inside.
+pub fn rounded_distance(u: f32, v: f32, card: Card) -> f32 {
     let qx = u.abs() - (card.width / 2. - card.radius);
     let qy = v.abs() - (card.height / 2. - card.radius);
     let (ox, oy) = (qx.max(0.), qy.max(0.));
